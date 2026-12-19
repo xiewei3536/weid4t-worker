@@ -18,6 +18,9 @@ const PLAYLIST_HEADERS = { "X-WeiTV-Playlist": "2" };
 /** 切片至少要拿到這麼多才算播得出來（真的切片約 1 MB；錯誤頁只有幾百 bytes） */
 export const MIN_SEGMENT_BYTES = 16 * 1024;
 const READ_BYTES = 64 * 1024;
+const SEGMENT_CANDIDATES = 3;
+const SEGMENT_PROBE_TOTAL_MS = 18000;
+const SEGMENT_REQUEST_MS = 12000;
 /** 預設挑來測的台（依序找名稱含這些字的第一台；都沒有就用清單第一台） */
 export const PROBE_PREFER = ["民視第一台", "民視", "中視", "台視"];
 
@@ -91,25 +94,34 @@ export async function getText(url, ms) {
 /** 逾時 ms 內讀前 max bytes 就關掉（切片不必整片下載） */
 async function getPrefix(url, max, ms) {
   const c = new AbortController();
-  const timer = setTimeout(() => c.abort(), ms || 12000);
+  const timer = setTimeout(() => c.abort(), ms);
   const t0 = Date.now();
   try {
-    const resp = await workerFetch(url, { signal: c.signal });
+    const resp = await workerFetch(url, {
+      signal: c.signal,
+      // 來源不支援 Range 時，仍在讀取所需的前綴後停止下載。
+      headers: { Range: `bytes=0-${max - 1}` },
+    });
+    const sample = new Uint8Array(512);
     let bytes = 0;
-    let first = -1;
     if (resp.body) {
-      const reader = resp.body.getReader();
-      while (bytes < max) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (first < 0 && value && value.length) first = value[0];
-        bytes += value ? value.length : 0;
+      if (resp.status === 200 || resp.status === 206) {
+        const reader = resp.body.getReader();
+        try {
+          while (bytes < max) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (bytes < sample.length) sample.set(value.subarray(0, sample.length - bytes), bytes);
+            bytes += value.length;
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+        }
+      } else {
+        await resp.body.cancel().catch(() => {});
       }
-      try {
-        await reader.cancel();
-      } catch (_) {}
     }
-    return { status: resp.status, bytes, first, ms: Date.now() - t0 };
+    return { status: resp.status, bytes: Math.min(bytes, max), sample, contentType: resp.headers.get("Content-Type") || "", ms: Date.now() - t0 };
   } finally {
     clearTimeout(timer);
   }
@@ -125,7 +137,8 @@ function uris(m3u8) {
 
 function errText(err) {
   if (err && err.name === "AbortError") return "逾時";
-  return "連線失敗" + (err && err.message ? "：" + String(err.message).slice(0, 80) : "");
+  // Fetch 例外可能包含帶 token 的網址，探測結果會寫入 KV 與發送警示。
+  return "連線失敗";
 }
 
 /** 從 m3u 清單挑一台來測：名稱依序含 prefer 的第一台，都沒有就第一台。回 { name, url, total } 或 null */
@@ -171,12 +184,35 @@ function isRelaySegment(segUrl, playlistUrl) {
   }
 }
 
+function segmentError(result) {
+  if (result.status !== 200 && result.status !== 206) return `HTTP ${result.status}`;
+  const mime = result.contentType.split(";", 1)[0].trim().toLowerCase();
+  const prefix = new TextDecoder().decode(result.sample).trimStart();
+  if (/^(?:text\/html|application\/(?:json|xml|xhtml\+xml))$/.test(mime) ||
+      /^(?:<!doctype\s+html|<(?:html|head|body|title|meta|script|h1|div)(?:\s|>)|<!--|\{\s*["'](?:error|message|status)["'])/i.test(prefix)) {
+    return "回傳錯誤頁";
+  }
+  if (result.bytes < MIN_SEGMENT_BYTES) return `只拿到 ${result.bytes} bytes`;
+  return "";
+}
+
+async function probeSegment(url, deadline) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) return { error: "探測逾時" };
+  try {
+    const result = await getPrefix(url, READ_BYTES, Math.min(SEGMENT_REQUEST_MS, remaining));
+    return { ...result, error: segmentError(result) };
+  } catch (err) {
+    return { error: errText(err) };
+  }
+}
+
 /**
  * 實測一台頻道：m3u8（多畫質再抓第一個子清單）→ 最新一片切片前 64 KB。
  * 回 { ok, step, error, m3u8Ms, segMs, bytes, ts }（step：失敗在哪一步 m3u8 / segment；ts：切片開頭是 MPEG-TS 同步碼）
  */
 export async function probeStream(url) {
-  const res = { ok: false, step: "m3u8", error: "", m3u8Ms: 0, segMs: 0, bytes: 0, ts: false };
+  const res = { ok: false, step: "m3u8", error: "", m3u8Ms: 0, segMs: 0, bytes: 0, ts: false, segmentOffset: 0 };
   try {
     let r = await getText(url, 10000);
     let pl = r.url;
@@ -194,35 +230,39 @@ export async function probeStream(url) {
     const segs = uris(r.text);
     if (!segs.length) return { ...res, error: "播放清單裡沒有切片" };
     res.step = "segment";
-    const segUrl = new URL(segs[segs.length - 1], pl).toString();
-    const good = (x) => !!x && (x.status === 200 || x.status === 206) && x.bytes >= MIN_SEGMENT_BYTES;
-    let s = null;
-    let segErr = "";
-    try {
-      s = await getPrefix(segUrl, READ_BYTES, 12000);
-    } catch (err) {
-      segErr = "切片" + errText(err);
-    }
-    if (!good(s) && isRelaySegment(segUrl, pl)) {
-      // 偉電視代理 2.4 起切片預設回 302，讓盒子直接向 CDN 下載。雲端機房連那個 CDN 不見得通（盒子在台灣，不受影響）
-      // → 請代理代抓再測一次（?proxy=1）；代抓得到就算這條線播得出來，並記下雲端直連 CDN 失敗的原因
-      try {
-        const viaProxy = await getPrefix(segUrl + (segUrl.includes("?") ? "&" : "?") + "proxy=1", READ_BYTES, 12000);
-        if (good(viaProxy)) {
+    const deadline = Date.now() + SEGMENT_PROBE_TOTAL_MS;
+    // 最新切片消失時，可有限度回查前面的切片。診斷會保留最新切片的錯誤。
+    const candidates = segs.slice(-SEGMENT_CANDIDATES).reverse();
+    let segError = "";
+    for (let offset = 0; offset < candidates.length; offset++) {
+      const segUrl = new URL(candidates[offset], pl).toString();
+      const direct = await probeSegment(segUrl, deadline);
+      let result = direct;
+      if (direct.error && isRelaySegment(segUrl, pl)) {
+        // 偉電視代理 2.4 起切片預設回 302，讓盒子直接向 CDN 下載。雲端機房連那個 CDN 不見得通（盒子在台灣，不受影響）
+        // → 請代理代抓再測一次（?proxy=1）；代抓得到就算播得出來，並記下雲端直連 CDN 失敗的原因。
+        const viaProxy = await probeSegment(segUrl + (segUrl.includes("?") ? "&" : "?") + "proxy=1", deadline);
+        if (!viaProxy.error) {
           res.viaProxy = true;
-          res.cdnError = s ? (s.status !== 200 && s.status !== 206 ? `HTTP ${s.status}` : `只拿到 ${s.bytes} bytes`) : segErr;
-          s = viaProxy;
-          segErr = "";
+          res.cdnError = direct.error;
+          result = viaProxy;
         }
-      } catch (_) {}
+      }
+      if (!result.error) {
+        res.segMs = result.ms;
+        res.bytes = result.bytes;
+        res.ts = result.sample[0] === 0x47;
+        res.segmentOffset = offset;
+        res.fallback = offset > 0;
+        return { ...res, ok: true };
+      }
+      if (offset === 0) res.latestSegmentError = result.error;
+      segError = result.error.startsWith("HTTP ") ? `切片回 ${result.error}` : `切片${result.error}`;
+      res.bytes = result.bytes || 0;
+      res.segMs = result.ms || 0;
+      if (result.status !== 404 && result.status !== 410) break;
     }
-    if (!s) return { ...res, error: segErr };
-    res.segMs = s.ms;
-    res.bytes = s.bytes;
-    res.ts = s.first === 0x47;
-    if (s.status !== 200 && s.status !== 206) return { ...res, error: `切片回 HTTP ${s.status}` };
-    if (s.bytes < MIN_SEGMENT_BYTES) return { ...res, error: `切片只拿到 ${s.bytes} bytes` };
-    return { ...res, ok: true };
+    return { ...res, error: segError };
   } catch (err) {
     return { ...res, error: (res.step === "segment" ? "切片" : "播放清單") + errText(err) };
   }
@@ -247,7 +287,7 @@ export async function probeLine(subscriptionUrl, nowMs) {
   out.playlist = { status: p.status, ms: p.ms, channels };
   if (!p.ok) return { ...out, error: `頻道清單回 HTTP ${p.status}` };
   if (!isM3u(p.text) || !channels) return { ...out, error: "頻道清單不是 m3u 或沒有頻道" };
-  const ch = pickProbeChannel(p.text, url);
+  const ch = pickProbeChannel(p.text, p.url);
   if (!ch) return { ...out, error: "頻道清單裡沒有可測的頻道" };
   out.channel = ch.name;
   out.stream = await probeStream(ch.url);
@@ -271,6 +311,9 @@ export function probeSummary(p) {
     bytes: p.stream ? p.stream.bytes : 0,
     // 雲端直連 CDN 抓不到、改測主機代抓才成功（盒子在台灣直連 CDN，通常不受影響）
     viaProxy: !!(p.stream && p.stream.viaProxy),
+    segmentOffset: p.stream && Number.isInteger(p.stream.segmentOffset) ? p.stream.segmentOffset : 0,
+    fallback: !!(p.stream && p.stream.fallback),
+    latestSegmentError: String((p.stream && p.stream.latestSegmentError) || "").slice(0, 80),
   };
 }
 
@@ -279,6 +322,11 @@ export function probeText(s) {
   if (!s) return "";
   if (s.lan) return "區網網址，雲端連不到（看家用代理自己的實測）";
   const sec = (ms) => (ms / 1000).toFixed(1) + " 秒";
-  if (s.ok) return `${s.channel || "測試台"} 播放正常（播放清單 ${sec(s.m3u8Ms || 0)}、切片 ${sec(s.segMs || 0)}${s.viaProxy ? "；雲端連不到 CDN，這次測的是主機代抓" : ""}）`;
-  return `播不出來：${s.error || "原因不明"}`;
+  if (!s.ok) return `播不出來：${s.error || "原因不明"}`;
+  const timings = `播放清單 ${sec(s.m3u8Ms || 0)}、切片 ${sec(s.segMs || 0)}`;
+  const relay = s.viaProxy ? "；雲端連不到 CDN，這次測的是主機代抓" : "";
+  const detail = s.segmentOffset > 0
+    ? `最新切片失效（${s.latestSegmentError || "原因不明"}），往回 ${s.segmentOffset} 片可讀取`
+    : "播放正常";
+  return `${s.channel || "測試台"} ${detail}（${timings}${relay}）`;
 }

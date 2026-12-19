@@ -14,6 +14,12 @@
 
 ---
 
+## 2.6.0 播放監控
+
+- 總覽依目前頻道整理線上裝置的卡頓與備援狀況。選擇頻道可直接篩選相符裝置。裝置近 10 分鐘的卡頓可能含換台前的紀錄，不能直接歸因給目前頻道。
+- 最新切片消失（404 或 410）時，最多回查前兩片。介面保留降級原因，切片檢查合計最多 18 秒。抽查單台無法代表所有頻道。
+- 近 24 小時顯示清單、切片及更新異常次數，可展開全部暫停台號。局部更新失敗保留原畫面，並支援減少動態效果。
+
 ## 🚀 一鍵部署(推薦,全程點按)
 
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiewei3536/weid4t-worker)
@@ -154,7 +160,7 @@ X-Home-Key: <選用>
 
 ```bash
 npm install                 # 只裝 wrangler(開發用)
-npm test                    # 零依賴端到端測試(MockKV,59 組:相容性、節流、授權、限速、CSRF、指令、監控與警示、主 / 備援線路分級、家用備援登記與下發、版本歷史、匯入匯出、KV 故障、資料搬家…)
+npm test                    # 零依賴端到端測試(MockKV,65 組:相容性、節流、授權、限速、CSRF、指令、監控與警示、主 / 備援線路分級、家用備援登記與下發、版本歷史、匯入匯出、KV 故障、資料搬家…)
 npm run preview             # 本機預覽 http://localhost:8787/admin(密碼 test,內含示範裝置)
 node test/serve.mjs 8799 test "http://你的源/channel?type=m3u&token=…"   # 指定訂閱網址,可供模擬器 App 連線;內含示範監控歷史與警示
 npx wrangler deploy --dry-run   # 驗證打包

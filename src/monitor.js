@@ -66,25 +66,25 @@ export async function fetchSourceStatus(subscriptionUrl) {
   try {
     token = new URL(sub).searchParams.get("token") || "";
   } catch (_) {}
-  let resp;
+  let resp, j;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
     resp = await workerFetch(m[1] + "/status.json" + (token ? "?token=" + encodeURIComponent(token) : ""), {
       signal: controller.signal,
-      headers: { "User-Agent": "WeiTV-Admin/2.5", Accept: "application/json" },
+      headers: { "User-Agent": "WeiTV-Admin/2.6", Accept: "application/json" },
     });
+    if (!resp.ok) {
+      if (resp.body && resp.body.cancel) await resp.body.cancel().catch(() => {});
+      return resp.status >= 500 ? { _unreachable: "HTTP " + resp.status } : null;
+    }
+    // Keep the deadline active through the response body. A slow body must not stall the dashboard.
+    j = await resp.json();
   } catch (err) {
-    return { _unreachable: err && err.name === "AbortError" ? "逾時" : "連線失敗" };
+    if (controller.signal.aborted || (err && err.name === "AbortError")) return { _unreachable: "逾時" };
+    return resp && err instanceof SyntaxError ? null : { _unreachable: "連線失敗" };
   } finally {
     clearTimeout(timer);
-  }
-  if (!resp.ok) return resp.status >= 500 ? { _unreachable: "HTTP " + resp.status } : null;
-  let j = null;
-  try {
-    j = await resp.json();
-  } catch (_) {
-    return null;
   }
   if (!j || typeof j !== "object" || typeof j.healthy !== "boolean") return null;
   // 用來源伺服器回應的 Date 標頭算「多久沒更新」，VPS 與 Worker 時鐘差幾分鐘也不會誤判成沒回報
@@ -137,13 +137,14 @@ export function lineReason(line, ss) {
   return reasonText((line && line.reason) || (ss && ss.reason));
 }
 
-/** 記下這次雲端實測；回傳是否有需要寫回的變化（成敗翻轉、連續失敗次數變了） */
+/** 記下這次雲端實測；成敗或切片降級狀況有變化時立即寫回。 */
 function recordProbe(line, pr) {
   if (!pr) return false;
   const s = probeSummary(pr);
-  const before = line.probe && typeof line.probe === "object" ? line.probe.ok : null;
+  const before = line.probe || {};
   const fails = s.ok || s.lan ? 0 : (line.probeFails || 0) + 1;
-  const changed = before !== s.ok || fails !== (line.probeFails || 0);
+  const changed = before.ok !== s.ok || fails !== (line.probeFails || 0) ||
+    (before.segmentOffset || 0) !== s.segmentOffset || (before.latestSegmentError || "") !== s.latestSegmentError;
   line.probe = s;
   line.probeFails = fails;
   return changed;

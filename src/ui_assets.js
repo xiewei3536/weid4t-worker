@@ -84,6 +84,15 @@ a{color:var(--accent)}
 .block-title .ic{font-size:16px}
 .block-sub{font-size:12.5px;color:var(--text-dim);margin:-6px 0 12px;line-height:1.6}
 .count-pill{font-size:12px;color:var(--text-dim);background:var(--surface-2);border:1px solid var(--border);border-radius:999px;padding:4px 10px;white-space:nowrap}
+.glyph{width:18px;height:18px;flex:none;vertical-align:-4px}
+.channel-pulse{overflow:hidden}
+.pulse-list{display:grid;gap:6px}
+.pulse-row{width:100%;display:grid;grid-template-columns:minmax(0,1fr) auto auto 18px;align-items:center;gap:10px;padding:11px 12px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2);color:var(--text);text-align:left;font:inherit;cursor:pointer;transition:border-color .15s,background .15s,transform .15s}
+.pulse-row:hover,.pulse-row:focus-visible{border-color:var(--accent);background:var(--accent-soft);outline:none;transform:translateY(-1px)}
+.pulse-label{display:flex;align-items:center;gap:8px;min-width:0}.pulse-label b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pulse-label i{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 12px rgba(52,211,153,.75);flex:none}.pulse-row.warn .pulse-label i{background:var(--gold);box-shadow:0 0 12px rgba(251,191,36,.65)}.pulse-row.bad .pulse-label i{background:var(--danger);box-shadow:0 0 12px rgba(255,92,108,.65)}.pulse-row.mute .pulse-label i{background:var(--text-faint);box-shadow:none}
+.pulse-meta,.pulse-result{color:var(--text-dim);font-size:12px;white-space:nowrap}.pulse-row.bad .pulse-result{color:var(--danger)}.pulse-row.warn .pulse-result{color:var(--gold)}.pulse-row .glyph{color:var(--text-dim)}
+@media(max-width:640px){.pulse-row{grid-template-columns:minmax(0,1fr) auto 18px}}
 .grid2{display:grid;grid-template-columns:1fr;gap:14px}
 @media(min-width:760px){.grid2{grid-template-columns:1fr 1fr}.grid2>.block{margin-top:0}.grid2{margin-top:14px}}
 
@@ -322,11 +331,6 @@ code{background:var(--surface-2);border:1px solid var(--border);padding:2px 7px;
 .head-card.green{--lamp:var(--ok);--lamp-soft:rgba(52,211,153,.16);border-color:rgba(52,211,153,.35)}
 .head-card.yellow{--lamp:var(--gold);--lamp-soft:rgba(251,191,36,.16);border-color:rgba(251,191,36,.4)}
 .head-card.red{--lamp:var(--danger);--lamp-soft:rgba(255,92,108,.18);border-color:rgba(255,92,108,.5)}
-.lamp{width:56px;height:56px;border-radius:50%;flex:none;position:relative;z-index:1;background:radial-gradient(circle at 35% 32%,rgba(255,255,255,.55) 0,rgba(255,255,255,0) 42%),var(--lamp)}
-.head-card.green .lamp{box-shadow:0 0 0 7px rgba(52,211,153,.16),0 0 30px rgba(52,211,153,.55)}
-.head-card.yellow .lamp{box-shadow:0 0 0 7px rgba(251,191,36,.16),0 0 30px rgba(251,191,36,.55)}
-.head-card.red .lamp{box-shadow:0 0 0 7px rgba(255,92,108,.18),0 0 34px rgba(255,92,108,.7);animation:lampPulse 1.6s ease-in-out infinite}
-@keyframes lampPulse{0%,100%{transform:scale(1)}50%{transform:scale(1.07)}}
 .head-body{min-width:0;position:relative;z-index:1}
 .head-title{font-size:21px;font-weight:800;letter-spacing:.3px}
 .head-card.green .head-title{color:var(--ok)}.head-card.yellow .head-title{color:var(--gold)}.head-card.red .head-title{color:var(--danger)}
@@ -335,7 +339,7 @@ code{background:var(--surface-2);border:1px solid var(--border);padding:2px 7px;
 .issue{font-size:12.5px;font-weight:600;padding:4px 10px;border-radius:999px;border:1px solid var(--border)}
 .issue.red{color:var(--danger);border-color:rgba(255,92,108,.4);background:rgba(255,92,108,.09)}
 .issue.yellow{color:var(--gold);border-color:rgba(251,191,36,.4);background:rgba(251,191,36,.09)}
-@media(max-width:480px){.head-card{padding:16px}.lamp{width:44px;height:44px}.head-title{font-size:18px}}
+@media(max-width:480px){.head-card{padding:16px}.head-title{font-size:18px}}
 
 /* ── 24 小時健康色條 ── */
 .hist{display:flex;gap:2px;height:24px;margin-top:6px}
@@ -407,10 +411,74 @@ input[type=password]{width:100%;padding:13px 14px;font-size:16px;border-radius:1
 .btn-mini,.fchip,.iconbtn,.mini-select,.quick button{min-height:40px}
 .dev-more summary{min-height:40px;display:flex;align-items:center}
 .hist i{min-height:24px}
+/* 管理首頁與行動裝置 */
+:root{--bg-0:#06101a;--bg-1:#081621;--surface:#102333;--surface-2:#0c1b29;--surface-3:#193448;--accent:#77f4d7;--accent-deep:#48d4c3;--border:#223b4d;--border-hi:#3e6177;--text:#f2f7fb;--text-dim:#b1c4d5;--text-faint:#91aabf;--gold:#ffd18d;--danger:#ff8796;--ok:#6ae6b8;--shadow:0 12px 32px -20px #0008}
+body{background:radial-gradient(ellipse at 75% 0,#103446 0,transparent 50%),var(--bg-0);background-attachment:fixed}
+.wrap{max-width:1160px;padding-inline:clamp(12px,2.4vw,32px)}
+.topbar{background:#07131ef2;border-color:var(--border)}
+.brand .logo{border-radius:11px;box-shadow:0 4px 18px #24e3c222}
+.brand .logo svg{fill:currentColor;stroke-width:2.8}
+.brand h1{font-size:19px;letter-spacing:.7px}.brand .tag{font-size:13px;letter-spacing:1px}
+.tabs-wrap{background:#081621ed;backdrop-filter:blur(16px);padding:8px 0 6px}
+.tabs{padding:0;background:none;border:none;border-radius:0;gap:4px;position:relative}
+.tab{gap:8px;font-size:14px;padding:11px 16px;display:inline-flex;align-items:center;justify-content:center}
+.tab.active{box-shadow:none;color:var(--accent);background:var(--accent-soft)}
+.tab.active::after{content:"";position:absolute;bottom:0;left:22%;right:22%;height:2px;background:var(--accent);border-radius:2px;animation:tabIn .25s ease-out}
+@keyframes tabIn{from{transform:scaleX(.1)}to{transform:scaleX(1)}}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.tab:focus-visible{outline-offset:-3px}
+.head-card{position:relative;min-height:216px;isolation:isolate;padding:30px 36px;border-radius:22px;background:linear-gradient(112deg,#0e2939 0%,#0a1e32 54%,#0d4252 100%)}
+.head-card::before{opacity:.48}
+.air-art{position:absolute;right:0;top:0;width:57%;height:100%;pointer-events:none;mask-image:linear-gradient(90deg,transparent 1%,#000 50%)}
+.air-orbit{animation:orbit 24s linear infinite}
+@keyframes orbit{to{transform:rotate(360deg)}}
+.air-label{font-weight:700;font-size:12px;color:var(--lamp);display:flex;align-items:center;gap:9px;letter-spacing:1px}
+.air-label i{width:8px;height:8px;border-radius:50%;background:currentColor;box-shadow:0 0 0 5px var(--lamp-soft)}
+.air-label span{font:600 11px var(--mono);letter-spacing:1.5px;color:var(--text-dim)}
+.head-body{max-width:65%;overflow-wrap:anywhere}
+.head-title{font-size:clamp(26px,3.3vw,40px);letter-spacing:1px;margin:7px 0;line-height:1.23}
+.head-card .head-body .head-title{color:var(--text)}
+.head-sub{font-size:14px;line-height:1.8;max-width:64ch}
+.block{padding:20px;min-width:0;overflow-wrap:anywhere;border-radius:19px;background:linear-gradient(145deg,#112535,#0e1d2b 75%)}
+.block-title{font-size:16px;gap:10px}
+.block-title .glyph{color:var(--accent);width:20px;height:20px}
+.count-pill{max-width:100%;white-space:normal}
+.q-grid{display:flex;flex-wrap:wrap;gap:10px}
+.q-tile{flex:1 1 170px;border-radius:14px;background:#081924;padding:16px;border-color:#233e50}
+.q-val{font-size:clamp(21px,2.4vw,29px);margin-block:7px;white-space:normal}
+.q-lab,.q-sub{font-size:13px}
+.q-tile:hover,.stat-box:hover,.dev-card:hover{border-color:#467587}
+.pulse-grid{display:grid;grid-template-columns:1.04fr 1fr;gap:14px;margin-top:14px;align-items:stretch}
+.pulse-grid .block{margin-top:0}.pulse-grid .block:only-child{grid-column:1/-1}
+.hist{height:48px;gap:2px;margin-top:25px}
+.hist i{transition:transform .16s;transform-origin:center}
+.hist i:hover{transform:scaleY(1.17)}
+.hist-legend{row-gap:8px}
+.quality-details{display:flex;gap:8px 24px;align-items:center;flex-wrap:wrap;font-size:13px;margin:14px 0 2px;color:var(--text-dim)}
+.quality-details span b{color:var(--gold);font-variant-numeric:tabular-nums}
+.q-note summary{cursor:pointer;min-height:38px;line-height:38px;color:var(--text)}
+.paused-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(270px,100%),1fr));gap:8px}
+.paused-list>div{padding:9px 12px;border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;font-size:13px;color:var(--text)}
+.paused-list span{font-size:12px;color:var(--gold)}
+.pulse-row{font-size:14px;min-height:44px}
+.pulse-row .pulse-result{font-weight:600}
+.channel-pulse .inline-note{line-height:1.7}
+.banner{align-items:flex-start;overflow-wrap:anywhere}
+.banner>*{min-width:0}
+@media(max-width:920px){.pulse-grid{grid-template-columns:minmax(0,1fr)}.tab{padding:10px 12px}.head-card{padding:24px}.air-art{width:49%;opacity:.7}.head-body{max-width:72%}.q-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.q-tile:only-child,.q-tile:last-child:nth-child(odd){grid-column:1/-1}}
+@media(max-width:640px){
+  .block{padding:15px}.block-title{font-size:15px}.head-card{padding:19px;min-height:0}.head-body{max-width:100%}
+  .air-art{height:123px;width:44%;opacity:.75;right:-20px;top:-5px;mask-image:linear-gradient(90deg,transparent,#000 52%)}
+  .head-sub{margin-top:20px;line-height:1.65;font-size:13px}.head-title{max-width:75%}.air-label span{font-size:9px;letter-spacing:.7px}
+  .tabs-wrap{margin-inline:-12px;padding-inline:12px}.tab{font-size:13.5px;flex:none;padding:12px 11px;gap:6px}
+  .pulse-row{grid-template-columns:minmax(0,1fr) auto 16px;gap:4px 10px}.pulse-row .glyph{grid-column:3;grid-row:1/3}
+  .pulse-result{display:block;grid-column:2;grid-row:1}.pulse-meta{grid-row:2;grid-column:1/3}
+  .q-grid{gap:8px}.q-tile{padding:12px}.q-lab,.q-sub{font-size:12px}
+  .hist{gap:1px}.top-right{gap:5px}.topbar .wrap{gap:4px}.pill{padding-inline:9px}
+  .issue{font-size:12px;border-radius:9px}.grid2{grid-template-columns:minmax(0,1fr)}
+}
 @media(prefers-reduced-motion:reduce){
-  .sdot.online::after,.head-card.red .lamp,.preview-tv .pm span,.iconbtn.spin{animation:none !important}
-  .panel.active{animation:none}
-  *{transition:none !important}
+  *,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 }
 
 @media(max-width:480px){.brand .tag{display:none}.top-right .clock{display:none}}
@@ -435,16 +503,35 @@ export const ADMIN_JS = `
 
   /* ── 分頁 ── */
   function showTab(name, el){
+    var activeTab = $$('.tab').find(function(t){ return t.dataset.tab === name; });
+    if (!activeTab) return;
     $$('.panel').forEach(function(p){ p.classList.toggle('active', p.dataset.panel === name); });
     $$('.tab').forEach(function(t){ t.classList.toggle('active', t.dataset.tab === name); });
+    $$('.tab').forEach(function(t){ if (t === activeTab) t.setAttribute('aria-current','page'); else t.removeAttribute('aria-current'); });
+    if (activeTab.offsetLeft < activeTab.parentNode.scrollLeft || activeTab.offsetLeft + activeTab.offsetWidth > activeTab.parentNode.scrollLeft + activeTab.parentNode.clientWidth) activeTab.parentNode.scrollLeft = Math.max(0, activeTab.offsetLeft - 12);
+    if (name !== 'devices' || !el) window.scrollTo(0,0);
     try { localStorage.setItem('weitvTab', name); } catch(e){}
     if (history.replaceState) history.replaceState(null, '', '#' + name);
   }
   window.showTab = showTab;
+  window.showViewers = function(button){
+    var name = button && button.getAttribute('data-channel');
+    if (!name) return;
+    showTab('devices');
+    var input = $('#devSearch');
+    if (input) {
+      setDevFilter($('#devFilters [data-f="online"]'));
+      input.value = name;
+      input.dataset.exactChannel = name;
+      filterDevs();
+      input.focus();
+    }
+    toast('已篩選正在觀看「' + name + '」的裝置');
+  };
   function restoreTab(){
     var name = (location.hash || '').replace('#','');
     if (!name) { try { name = localStorage.getItem('weitvTab'); } catch(e){} }
-    if (name && $('.tab[data-tab="' + name + '"]')) showTab(name);
+    showTab($$('.tab').some(function(t){ return t.dataset.tab === name; }) ? name : 'overview');
   }
 
   /* ── 時鐘（台灣時間）── */
@@ -463,7 +550,7 @@ export const ADMIN_JS = `
     var box = $('#devSearch'); var q = (box ? box.value : '').trim().toLowerCase();
     var shown = 0;
     $$('#devList .dev-card').forEach(function(card){
-      var okText = !q || (card.dataset.search || '').indexOf(q) >= 0;
+      var okText = box && box.dataset.exactChannel ? card.dataset.viewing === box.dataset.exactChannel : !q || (card.dataset.search || '').indexOf(q) >= 0;
       var okFilter = devFilter === 'all'
         || (devFilter === 'online' && card.dataset.online === '1')
         || (devFilter === 'offline' && card.dataset.online === '0')
@@ -486,6 +573,9 @@ export const ADMIN_JS = `
       row.classList.toggle('hide', !(okText && okFilter));
     });
   }
+  document.addEventListener('input', function(ev){
+    if (ev.target.id === 'devSearch') delete ev.target.dataset.exactChannel;
+  }, true);
   window.setDevFilter = setDevFilter; window.filterDevs = filterDevs;
   window.setCodeFilter = setCodeFilter; window.filterCodes = filterCodes;
   function reapplyFilters(){
@@ -495,35 +585,45 @@ export const ADMIN_JS = `
   }
 
   /* ── 局部刷新 ── */
-  var refreshing = false;
+  var refreshSeq = Object.create(null);
   function refreshParts(names, done){
     names = (names || []).filter(function(n, i, a){ return n && a.indexOf(n) === i; });
     if (!names.length) { if (done) done(); return; }
-    var pending = names.length;
+    var pending = names.length, failed = 0;
     names.forEach(function(name){
-      var devQ = $('#devSearch') ? $('#devSearch').value : null;
-      var codeQ = $('#codeSearch') ? $('#codeSearch').value : null;
+      var seq = refreshSeq[name] = (refreshSeq[name] || 0) + 1;
       var hostEl = $('[data-part="' + name + '"]'); if (hostEl) hostEl.classList.add('loading');
       fetch('/admin/partial?name=' + encodeURIComponent(name), { headers: { 'X-Requested-With': 'fetch' }, credentials: 'same-origin' })
         .then(function(r){
           if (r.status === 401) { toast('登入已失效，請重新整理頁面', false); throw new Error('401'); }
+          if (!r.ok) throw new Error('HTTP ' + r.status);
+          if (seq !== refreshSeq[name]) return '';
           var v = r.headers.get('X-Config-Version'); if (v) { var vp = $('#verPill b'); if (vp) vp.textContent = 'v' + v; }
           return r.text();
         })
         .then(function(html){
+          if (seq !== refreshSeq[name]) return;
+          var devQ = name === 'devices' && $('#devSearch') ? $('#devSearch').value : null;
+          var exact = devQ && $('#devSearch').dataset.exactChannel;
+          var codeQ = name === 'codes' && $('#codeSearch') ? $('#codeSearch').value : null;
           var host = $('[data-part="' + name + '"]'); if (host) host.innerHTML = html;
+          if (exact && $('#devSearch')) $('#devSearch').dataset.exactChannel = exact;
           if (devQ != null && $('#devSearch')) $('#devSearch').value = devQ;
           if (codeQ != null && $('#codeSearch')) $('#codeSearch').value = codeQ;
           reapplyFilters();
         })
-        .catch(function(){})
-        .then(function(){ var h = $('[data-part="' + name + '"]'); if (h) h.classList.remove('loading'); if (--pending === 0 && done) done(); });
+        .catch(function(){ failed++; })
+        .then(function(){ var h = $('[data-part="' + name + '"]'); if (h && seq === refreshSeq[name]) h.classList.remove('loading');
+          if (--pending === 0) {
+            if (failed) toast('部分資料更新失敗，已保留上次內容', false);
+            if (done) done(!failed);
+          } });
     });
   }
   window.refreshParts = refreshParts;
   function refreshAll(){
     var b = $('#btnRefresh'); if (b) b.classList.add('spin');
-    refreshParts(['overview','devices','codes','home','notice','alerts','system'], function(){ if (b) b.classList.remove('spin'); toast('已更新'); });
+    refreshParts(['overview','devices','codes','home','notice','alerts','system'], function(ok){ if (b) b.classList.remove('spin'); if (ok) toast('已更新'); });
   }
   window.refreshAll = refreshAll;
 
@@ -632,9 +732,10 @@ export const ADMIN_JS = `
     var st = data.stream;
     if (!st) return '';
     var head = '實際播放測試（' + esc(data.channel || '測試台') + '）：';
-    if (st.ok) return '<div class="note-box ok">✅ ' + head + '播放清單 ' + secTxt(st.m3u8Ms) + '、切片 ' + secTxt(st.segMs) + '（讀了 ' + Math.round(st.bytes / 1024) + ' KB' + (st.ts ? '，MPEG-TS 正常' : '') + '）——盒子現在播得出來</div>'
+    if (st.segmentOffset) return '<div class="note-box warn">' + head + '最新切片失效（' + esc(st.latestSegmentError) + '），往回 ' + Number(st.segmentOffset) + ' 片可讀取</div>';
+    if (st.ok) return '<div class="note-box ok">✅ ' + head + '播放清單 ' + secTxt(st.m3u8Ms) + '、切片 ' + secTxt(st.segMs) + '（讀了 ' + Math.round(st.bytes / 1024) + ' KB' + (st.ts ? '，MPEG-TS 正常' : '') + '）</div>'
       + (st.viaProxy ? '<div class="note-box mute">ℹ 雲端機房直接連 CDN 抓不到切片（' + esc(st.cdnError || '原因不明') + '），這次測的是主機代抓。盒子在台灣是直接向 CDN 下載，通常不受影響；盒子真的抓不到時主機也會自動代抓。</div>' : '');
-    return '<div class="note-box bad">❌ ' + head + esc(st.error || '播不出來') + '——清單抓得到，但實際播放失敗，盒子這條線會黑畫面</div>';
+    return '<div class="note-box bad">❌ ' + head + esc(st.error || '播不出來') + '——清單抓得到，但實際播放失敗</div>';
   }
   function testSource(which){
     var bk = which === 'backup';
@@ -654,13 +755,13 @@ export const ADMIN_JS = `
           el.innerHTML = homeResultHtml(data.home, label) + boxesHtml;
         } else if (data.ok) {
           var listOk = data.httpOk && data.channelCount > 0;
-          var good = listOk && (!data.stream || data.stream.ok);
+          var good = listOk && data.stream && data.stream.ok && !data.stream.segmentOffset;
           var hint = listOk ? '' : '<div class="note-box warn">⚠ 此測試從 Cloudflare 雲端連線（IP 網址已自動改用對應網域連過去）。若你的源只允許台灣／家用 IP，雲端會被擋；但電視盒是從你家網路直接連源，通常仍可正常使用。</div>';
           var groups = (data.groups || []).map(function(g){ return '<span class="chip-s">' + esc(g.name) + ' <b>' + g.count + '</b></span>'; }).join('');
           var sample = (data.sample || []).length ? '<div class="inline-note">頻道範例：' + esc(data.sample.join('、')) + (data.channelCount > data.sample.length ? '…' : '') + '</div>' : '';
           if ((data.paused || []).length) sample += '<div class="inline-note">⏸ 另有 ' + data.paused.length + ' 台暫停播出（4gtv 官網下架或改成會員限定，恢復後自動放回）：' + esc(data.paused.slice(0, 8).join('、')) + (data.paused.length > 8 ? ' 等' : '') + '</div>';
           var epg = data.epgUrl ? '<div class="inline-note">節目表（EPG）：<code>' + esc(data.epgUrl) + '</code></div>' : '<div class="inline-note">此清單未附節目表網址（x-tvg-url）</div>';
-          el.innerHTML = resultHead(good ? 'ok' : 'bad', good ? '✓' : '✕', label + '：' + (good ? '來源正常' : listOk ? '清單正常、但播不出來' : '雲端測試未通過'), good ? '清單與實際播放都通過，可以儲存使用' : listOk ? '看下面「實際播放測試」的原因' : '雲端連不到，不代表盒子連不到')
+          el.innerHTML = resultHead(good ? 'ok' : 'bad', good ? '✓' : '✕', label + '：' + (good ? '抽測通過' : data.stream && data.stream.segmentOffset ? '最新切片失效' : listOk ? '清單正常、但播不出來' : '雲端測試未通過'), good ? '清單與單台切片可讀，完整頻道仍需逐台測試' : listOk ? '看下面「實際播放測試」的原因' : '雲端連不到，不代表盒子連不到')
             + '<div class="result-stats"><div class="stat"><div class="sk">HTTP 狀態</div><div class="sv">' + data.httpStatus + '</div></div><div class="stat"><div class="sk">M3U 格式</div><div class="sv">' + (data.looksLikeM3u ? '是' : '否') + '</div></div><div class="stat"><div class="sk">頻道數</div><div class="sv">' + data.channelCount + '</div></div><div class="stat"><div class="sk">回應</div><div class="sv">' + Math.round(data.bytes/1024) + ' KB · ' + data.ms + ' ms</div></div></div>'
             + streamHtml(data) + (groups ? '<div class="chips">' + groups + '</div>' : '') + sample + epg + hint + '</div>' + boxesHtml;
         } else {

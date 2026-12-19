@@ -885,9 +885,9 @@ function statusMock(tg, byHost, realFetch) {
   };
 }
 
-await test("/api/health 回報 build 2.5.0", async () => {
+await test("/api/health 回報 build 2.6.0", async () => {
   const h = (await call(makeEnv(), "/api/health")).json;
-  assert.equal(h.build, "2.5.0");
+  assert.equal(h.build, "2.6.0");
 });
 
 await test("2.3：備援直播源 — 驗證、儲存、下發條件、舊表單不清掉、操作紀錄與歷史遮罩 token、直播源分頁兩顆測試鈕", async () => {
@@ -1993,6 +1993,162 @@ await test("2.5：雲端實測 — 帶新版清單標頭；切片 302 到 CDN �
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+await test("2.6：切片回 HTTP 404/410 時回查較舊的切片，保留最新切片錯誤", async () => {
+  const { probeStream, probeText } = await import("../src/probe.js");
+  const realFetch = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    seen.push({ u, range: init && init.headers && init.headers.Range });
+    if (u.endsWith("/live.m3u8")) {
+      return new Response("#EXTM3U\n#EXTINF:4,\nold.ts\n#EXTINF:4,\nexpired.ts\n#EXTINF:4,\ncurrent.ts\n");
+    }
+    if (u.endsWith("/current.ts")) return new Response("gone", { status: 404 });
+    if (u.endsWith("/expired.ts")) return new Response("gone", { status: 410 });
+    if (u.endsWith("/old.ts")) return new Response(new Uint8Array(20000).fill(0x47), { status: 206 });
+    return new Response("missing", { status: 404 });
+  };
+  try {
+    const r = await probeStream("https://relay.example/live.m3u8");
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.equal(r.ts, true);
+    assert.equal(r.segmentOffset, 2);
+    assert.equal(r.fallback, true);
+    assert.equal(r.latestSegmentError, "HTTP 404");
+    assert.deepEqual(seen.map((x) => x.u), [
+      "https://relay.example/live.m3u8",
+      "https://relay.example/current.ts",
+      "https://relay.example/expired.ts",
+      "https://relay.example/old.ts",
+    ]);
+    assert.equal(seen[1].range, "bytes=0-65535");
+    assert.match(probeText({ ...r, channel: "民視第一台" }), /最新切片失效（HTTP 404），往回 2 片可讀取/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("2.6：雲端實測 — HTML 錯誤頁不算影片切片", async () => {
+  const { probeStream } = await import("../src/probe.js");
+  const realFetch = globalThis.fetch;
+  let contentType = "text/html";
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    if (u.endsWith("/live.m3u8")) return new Response("#EXTM3U\n#EXTINF:4,\nseg.ts\n");
+    if (u.endsWith("/seg.ts")) return new Response("<!doctype html><html><body>" + "x".repeat(65536) + "</body></html>", { status: 200, headers: { "Content-Type": contentType } });
+    return new Response("missing", { status: 404 });
+  };
+  try {
+    for (const mime of ["text/html", "application/octet-stream"]) {
+      contentType = mime;
+      const r = await probeStream("https://relay.example/live.m3u8");
+      assert.equal(r.bytes, 65536);
+      assert.equal(r.ok, false);
+      assert.match(r.error, /回傳錯誤頁/);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("2.6：雲端實測 — 切片 5xx 或總時限已到時不另抓舊切片", async () => {
+  const { probeStream } = await import("../src/probe.js");
+  const realFetch = globalThis.fetch;
+  const realNow = Date.now;
+  const seen = [];
+  let missing = false;
+  let elapsed = 0;
+  Date.now = () => 1_800_000_000_000 + elapsed;
+  globalThis.fetch = async (url) => {
+    const path = new URL(url).pathname;
+    seen.push(path);
+    if (path === "/live.m3u8") return new Response("#EXTM3U\n#EXTINF:4,\nold.ts\n#EXTINF:4,\nnew.ts\n");
+    if (path === "/new.ts") {
+      if (missing) elapsed = 18000;
+      return new Response("unavailable", { status: missing ? 404 : 503 });
+    }
+    throw new Error("unexpected segment request");
+  };
+  try {
+    let r = await probeStream("https://relay.example/live.m3u8");
+    assert.equal(r.error, "切片回 HTTP 503");
+    assert.deepEqual(seen, ["/live.m3u8", "/new.ts"]);
+    missing = true;
+    seen.length = 0;
+    r = await probeStream("https://relay.example/live.m3u8");
+    assert.equal(r.error, "切片探測逾時");
+    assert.equal(r.latestSegmentError, "HTTP 404");
+    assert.deepEqual(seen, ["/live.m3u8", "/new.ts"]);
+  } finally {
+    Date.now = realNow;
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("2.6：監控 — 保留最新片降級紀錄，且恢復時立即更新", async () => {
+  const { runMonitorTick } = await import("../src/monitor.js");
+  const now = Date.now();
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "https://relay.example/line.m3u" } }, { STREAM_PROBE: "on" });
+  const realFetch = globalThis.fetch;
+  let latestAvailable = true;
+  globalThis.fetch = async (url) => {
+    const path = new URL(url).pathname;
+    if (path === "/line.m3u") return new Response("#EXTM3U\n#EXTINF:-1,民視第一台\nlive.m3u8\n");
+    if (path === "/live.m3u8") return new Response("#EXTM3U\n#EXTINF:4,\nold.ts\n#EXTINF:4,\nnew.ts\n");
+    if (path === "/old.ts" || (path === "/new.ts" && latestAvailable)) return new Response(SEG);
+    return new Response("missing", { status: 404 });
+  };
+  try {
+    const readProbe = async () => (await env.CONFIG_KV.get("mon:state", { type: "json" })).src.probe;
+    await runMonitorTick(env, now);
+    assert.equal((await readProbe()).segmentOffset, 0);
+    latestAvailable = false;
+    await runMonitorTick(env, now + 5 * 60000);
+    const degraded = await readProbe();
+    assert.equal(degraded.segmentOffset, 1);
+    assert.equal(degraded.latestSegmentError, "HTTP 404");
+    const overview = await call(env, "/admin/partial?name=overview");
+    assert.match(overview.text, /最新切片失效（HTTP 404），往回 1 片可讀取/);
+    latestAvailable = true;
+    await runMonitorTick(env, now + 10 * 60000);
+    assert.equal((await readProbe()).segmentOffset, 0);
+    assert.equal((await readProbe()).latestSegmentError, "");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("2.6：頻道依卡頓排序、忽略過期與封鎖裝置、跳脫台名", async () => {
+  const { channelPulse } = await import("../src/signal.js");
+  const now = Date.now();
+  const fresh = { lastSeen: new Date(now).toISOString(), rbAt: new Date(now).toISOString(), rb: 0, rs: 0 };
+  const html = channelPulse([
+    { ...fresh, now: "副台" },
+    { ...fresh, now: "民視", rb: 5, rs: 6000 },
+    { ...fresh, now: "民視", rb: 80, rs: 12000, rbAt: new Date(now - 3600000).toISOString() },
+    { ...fresh, now: "封鎖台", blocked: true },
+    { ...fresh, now: "<script>" },
+  ], now);
+  assert.ok(html.indexOf("民視") < html.indexOf("副台"));
+  assert.ok(!html.includes("<script>") && !html.includes("封鎖台"));
+  assert.match(html, /卡 5 次 · 6.0 秒/);
+  assert.match(html, /1\/2 台回報/);
+});
+
+await test("2.6：顯示全部暫停台、清單失敗與過期取樣，不洩露原始錯誤", async () => {
+  const { renderQualityBlock } = await import("../src/ui.js");
+  const now = Date.now();
+  const html = renderQualityBlock({
+    devices: [{ lastSeen: new Date(now).toISOString(), rb: 0, rbAt: new Date(now-3600000).toISOString() }],
+    sourceStatus: { quality: { m3u8_errors: 50 }, channels_paused: Array.from({length: 31}, (_, i) =>
+      ({name: "測試台" + i, number: i+1, reason: "會員-內部訊息"})) },
+  }, now);
+  assert.match(html, /清單請求失敗 <b>50/);
+  assert.match(html, /測試台30/);
+  assert.match(html, /需會員授權/);
+  assert.doesNotMatch(html, /內部訊息|都很順/);
 });
 
 console.log(`\n${passed} passed, ${failures.length} failed`);

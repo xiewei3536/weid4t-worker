@@ -311,8 +311,8 @@ export async function touchDevice(request, env, ctx) {
       dev.rb = rb;
       dev.rs = rs;
       dev.rbAt = iso;
-    } else if (rb > 0) {
-      dev.rbAt = iso;   // 還在卡：時間跟著更新（下次寫入一起存），不會因為數字剛好沒變就被當成舊資料
+    } else {
+      dev.rbAt = iso;   // 順暢也有回報時間。沿用原先的寫入節流。
     }
   }
   if (q.has("zt")) {

@@ -10,6 +10,7 @@ import {
   CMD_TYPES,
   FONT_SCALE_OPTIONS,
   HOME_FRESH_MS,
+  SMOOTH_FRESH_MS,
   actionText,
   configLabel,
   diffConfigKeys,
@@ -31,6 +32,7 @@ import {
 import { backupState, combineState, describeSource, freshProbe, historySlots, isValidTgToken, lineReason, reasonText, selfHealText, sourceState, telegramReady, uptime24h } from "./monitor.js";
 import { probeText } from "./probe.js";
 import { ADMIN_CSS, ADMIN_JS } from "./ui_assets.js";
+import { channelPulse, icon, AIR_ART } from "./signal.js";
 
 const DAY = 86400000;
 
@@ -115,7 +117,7 @@ export function renderAdminHtml(ctx) {
   const recentAlerts = mon && Array.isArray(mon.log) ? mon.log.filter((l) => l && nowMs - (Date.parse(l.at) || 0) < DAY).length : 0;
 
   const tab = (name, label, extra) =>
-    `<button type="button" class="tab" data-tab="${name}" onclick="showTab('${name}')">${label}${extra || ""}</button>`;
+    `<button type="button" class="tab" data-tab="${name}" onclick="showTab('${name}')">${icon(name)}${label}${extra || ""}</button>`;
 
   return `<!DOCTYPE html>
 <html lang="zh-Hant">
@@ -134,23 +136,23 @@ export function renderAdminHtml(ctx) {
 </head>
 <body>
 <header class="topbar"><div class="wrap">
-  <div class="brand"><div class="logo">偉</div><h1>偉電視 <span class="tag">管理中心</span></h1></div>
+  <div class="brand"><div class="logo">${icon("play")}</div><h1>偉電視 <span class="tag">管理中心</span></h1></div>
   <div class="top-right">
     <span class="pill clock" id="clock"></span>
     <span class="pill" id="verPill">設定 <b>v${esc(config.version)}</b></span>
-    <button type="button" class="iconbtn" id="btnRefresh" title="重新整理資料" onclick="refreshAll()">⟳</button>
+    <button type="button" class="iconbtn" id="btnRefresh" aria-label="重新整理資料" title="重新整理資料" onclick="refreshAll()">${icon("refresh")}</button>
   </div>
 </div></header>
 
 <div class="wrap">
-  <div class="tabs-wrap"><nav class="tabs">
-    ${tab("overview", "📊 總覽")}
-    ${tab("devices", "📺 裝置", ` <span class="cnt">${online}/${devList.length}</span>${config.requireActivation && unauth > 0 ? '<span class="tdot"></span>' : ""}`)}
-    ${tab("source", "📡 直播源")}
-    ${tab("auth", "🎟️ 授權", unusedCodes ? ` <span class="cnt">${unusedCodes}</span>` : "")}
-    ${tab("notice", "📣 通知")}
-    ${tab("alerts", "🔔 警示", recentAlerts ? ` <span class="cnt">${recentAlerts}</span>` : "")}
-    ${tab("system", "⚙️ 系統")}
+  <div class="tabs-wrap"><nav class="tabs" aria-label="管理分頁">
+    ${tab("overview", "總覽")}
+    ${tab("devices", "裝置", ` <span class="cnt">${online}/${devList.length}</span>${config.requireActivation && unauth > 0 ? '<span class="tdot"></span>' : ""}`)}
+    ${tab("source", "直播源")}
+    ${tab("auth", "授權", unusedCodes ? ` <span class="cnt">${unusedCodes}</span>` : "")}
+    ${tab("notice", "通知")}
+    ${tab("alerts", "警示", recentAlerts ? ` <span class="cnt">${recentAlerts}</span>` : "")}
+    ${tab("system", "系統")}
   </nav></div>
 
   <section class="panel active" data-panel="overview"><div data-part="overview">${renderOverview(ctx)}</div></section>
@@ -164,7 +166,7 @@ export function renderAdminHtml(ctx) {
   <div class="footnote">App 端點 <code>/api/config</code> · <code>/api/activate</code> · <code>/api/update</code> · <code>/api/time</code><br>所有操作即時生效；盒子每 90 秒心跳一次、每 ${esc(config.pollIntervalMinutes)} 分鐘重載頻道；監控每 5 分鐘檢查直播源。</div>
 </div>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <div class="modal-bg" id="modalBg"></div>
 <script>${ADMIN_JS}</script>
 </body>
@@ -246,8 +248,11 @@ function renderHeadline(ctx, stat, nowMs) {
   if (stat.oldver > 0) issues.push(["yellow", `${stat.oldver} 台仍是舊版 App`]);
   const watchedOff = devList.filter((d) => d.watch === true && onlineState(d, nowMs) === "offline").length;
   if (watchedOff) issues.push(["yellow", `${watchedOff} 台重點監控的盒子離線`]);
+  const lastProbe = freshProbe(mon && mon.src, nowMs);
+  if (lastProbe && lastProbe.segmentOffset > 0) issues.push(["yellow", "最新切片失效，雲端僅能讀取較舊的切片"]);
+  if (ctx.devicesError) issues.push(["yellow", "無法取得裝置回報"]);
   const level = issues.some((i) => i[0] === "red") ? "red" : issues.length ? "yellow" : "green";
-  const title = level === "green" ? "一切正常" : level === "yellow" ? "需要留意" : "有問題要處理";
+  const title = level === "green" ? "監控正常" : level === "yellow" ? "需要留意" : "有問題要處理";
 
   const parts = [];
   parts.push(`${stat.online} 台線上` + (stat.total ? `（共 ${stat.total} 台）` : ""));
@@ -261,8 +266,9 @@ function renderHeadline(ctx, stat, nowMs) {
   if (!telegramReady(config)) parts.push("Telegram 警示未設定");
 
   return `<div class="head-card ${level}">
-      <div class="lamp"></div>
+      ${AIR_ART}
       <div class="head-body">
+        <div class="air-label"><i></i>系統狀態 <span>WEITV &nbsp;/&nbsp; LIVE MONITOR</span></div>
         <div class="head-title">${title}</div>
         <div class="head-sub">${parts.map((p) => esc(p)).join(" · ")}</div>
         ${issues.length ? `<div class="head-issues">${issues.map((i) => `<span class="issue ${i[0]}">${esc(i[1])}</span>`).join("")}</div>` : ""}
@@ -368,7 +374,10 @@ export function renderQualityBlock(ctx, nowMs) {
   const q = ss && ss.quality && typeof ss.quality === "object" ? ss.quality : null;
   const relay = ss && ss.relay && typeof ss.relay === "object" ? ss.relay : null;
   const online = devList.filter((d) => onlineState(d, nowMs) === "online");
-  const reporting = online.filter((d) => typeof d.rb === "number");
+  const reporting = online.filter((d) => {
+    const age = nowMs - Date.parse(d.rbAt);
+    return Number.isFinite(d.rb) && age >= 0 && age < SMOOTH_FRESH_MS;
+  });
   if (!q && !relay && !reporting.length) return "";
 
   const secs = (ms) => (Math.round(ms / 100) / 10) + " 秒";
@@ -381,9 +390,9 @@ export function renderQualityBlock(ctx, nowMs) {
     const bad = reporting.filter((d) => smoothness(d, nowMs).level === "bad").length;
     const warn = reporting.filter((d) => smoothness(d, nowMs).level === "warn").length;
     tiles.push(tile(bad ? `${bad} 台常卡` : warn ? `${warn} 台偶爾卡` : "都很順", "盒子現在", bad ? "bad" : warn ? "warn" : "ok",
-      `${reporting.length} 台線上盒子回報` + (online.length > reporting.length ? `（另 ${online.length - reporting.length} 台是舊版 App）` : "")));
+      `${reporting.length} 台線上盒子回報` + (online.length > reporting.length ? `（另 ${online.length - reporting.length} 台缺少近期回報）` : "")));
   } else {
-    tiles.push(tile("—", "盒子現在", "mute", online.length ? "線上盒子都是舊版 App，更新後才會回報" : "目前沒有盒子在線"));
+    tiles.push(tile("—", "盒子現在", "mute", online.length ? "線上裝置尚無近期回報" : "目前沒有盒子在線"));
   }
 
   // 2) 最近 24 小時（主機紀錄：有人看的每一分鐘有沒有漏片、抓不到切片）
@@ -400,7 +409,7 @@ export function renderQualityBlock(ctx, nowMs) {
   const zts = reporting.map((d) => d.zt).filter((v) => typeof v === "number" && v > 0).sort((a, b) => a - b);
   const pm = ss && ss.probe_ms && typeof ss.probe_ms === "object" ? ss.probe_ms : null;
   if (zts.length) {
-    const mid = zts[Math.floor(zts.length / 2)];
+    const mid = (zts[Math.floor((zts.length - 1) / 2)] + zts[Math.floor(zts.length / 2)]) / 2;
     tiles.push(tile(secs(mid), "換台速度", mid <= 2500 ? "ok" : mid <= 5000 ? "warn" : "bad", "按下去到出畫面（盒子回報）"));
   } else if (pm && pm.segment > 0) {
     const total = (pm.m3u8 || 0) + pm.segment;
@@ -416,16 +425,24 @@ export function renderQualityBlock(ctx, nowMs) {
 
   const paused = ss && Array.isArray(ss.channels_paused) ? ss.channels_paused.filter((c) => c && c.name) : [];
   const pausedNote = paused.length
-    ? `<div class="q-note">⏸ 暫停播出 ${paused.length} 台：${esc(paused.slice(0, 6).map((c) => c.name).join("、"))}${paused.length > 6 ? " 等" : ""}（4gtv 官網下架或改成會員限定；恢復後自動放回原台號）</div>`
+    ? `<details class="q-note"><summary>暫停播出 ${paused.length} 台：${esc(paused.slice(0, 2).map(c => c.name).join("、"))}${paused.length > 2 ? " 等" : ""} · 查看台號與原因</summary>
+        <div class="paused-list">${paused.map(c => `<div><b>${esc(c.number || "—")}　${esc(c.name)}</b><span>${String(c.reason || "").includes("會員") ? "需會員授權" : "來源暫不可用"}</span></div>`).join("")}</div>
+      </details>`
     : "";
   const watching = relay && Array.isArray(relay.watching) && relay.watching.length ? `正在播 ${relay.watching.slice(0, 3).join("、")}${relay.watching.length > 3 ? " 等" : ""}` : "";
   const ver = ss && ss.proxy_version ? "代理 " + ss.proxy_version : "";
   const pill = [watching, ver].filter(Boolean).join(" · ");
 
+  const loss = q ? [
+    ["清單請求失敗", q.m3u8_errors], ["漏片事件", q.gaps],
+    ["更新失敗", q.refresh_errors], ["切片失敗", q.ts_errors],
+  ].filter(([, n]) => Number.isFinite(n) && n > 0) : [];
+  const details = loss.length ? `<div class="quality-details"><b>近 24 小時</b>${loss.map(([label, n]) => `<span>${label} <b>${n}</b> 次</span>`).join("")}</div>` : "";
   return `
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">📶</span>播放品質</span>${pill ? `<span class="count-pill">${esc(pill)}</span>` : ""}</div>
+      <div class="block-head"><span class="block-title">${icon("quality")}播放品質</span>${pill ? `<span class="count-pill">${esc(pill)}</span>` : ""}</div>
       <div class="q-grid">${tiles.join("")}</div>
+      ${details}
       ${pausedNote}
     </div>`;
 }
@@ -437,7 +454,7 @@ export function renderOverview(ctx) {
   const codeList = Array.isArray(codes) ? codes : [];
 
   const stat = { total: devList.length, online: 0, today: 0, authed: 0, unauth: 0, blocked: 0, oldver: 0 };
-  const verCount = {};
+  const verCount = Object.create(null);
   const latestVer = ota && ota.version ? ota.version : 0;
   for (const d of devList) {
     const s = onlineState(d, nowMs);
@@ -523,8 +540,15 @@ export function renderOverview(ctx) {
   return `
     ${renderHeadline(ctx, stat, nowMs)}
     ${renderQualityBlock(ctx, nowMs)}
+    <div class="pulse-grid">
+      ${channelPulse(devList, nowMs)}
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">📊</span>營運概覽</span><span class="count-pill">更新於 ${esc(formatTaipeiFull(new Date().toISOString()))}</span></div>
+      <div class="block-head"><span class="block-title">${icon("clock")}直播源 24 小時健康</span><span class="count-pill">${mon && mon.lastTick ? "監控最近寫入 " + esc(relativeTime(new Date(mon.lastTick).toISOString(), nowMs)) : "監控尚未執行"}</span></div>
+      ${renderHistoryStrip(mon, nowMs)}
+    </div>
+    </div>
+    <div class="block">
+      <div class="block-head"><span class="block-title">${icon("overview")}營運概覽</span><span class="count-pill">更新於 ${esc(formatTaipeiFull(new Date().toISOString()))}</span></div>
       <div class="stat-grid">
         <div class="stat-box"><div class="sb-num">${stat.total}</div><div class="sb-label">總裝置</div></div>
         <div class="stat-box"><div class="sb-num ok">${stat.online}</div><div class="sb-label">線上</div></div>
@@ -538,27 +562,22 @@ export function renderOverview(ctx) {
 
     <div class="grid2">
       <div class="block">
-        <div class="block-head"><span class="block-title"><span class="ic">📺</span>正在觀看</span><span class="count-pill">線上 ${stat.online} 台</span></div>
+        <div class="block-head"><span class="block-title">${icon("devices")}正在觀看</span><span class="count-pill">線上 ${stat.online} 台</span></div>
         ${nowRows ? `<div class="now-list">${nowRows}</div>` : `<div class="empty">目前沒有線上盒子回報觀看中的頻道<br><small>盒子更新到新版 App 後會回報</small></div>`}
       </div>
       <div class="block">
-        <div class="block-head"><span class="block-title"><span class="ic">🧩</span>App 版本分布</span>${latestVer ? `<span class="count-pill">最新 ${esc(ota.name)}</span>` : ""}</div>
+        <div class="block-head"><span class="block-title">${icon("system")}App 版本分布</span>${latestVer ? `<span class="count-pill">最新 ${esc(ota.name)}</span>` : ""}</div>
         ${verBars ? `<div class="ver-bars">${verBars}</div>` : `<div class="empty">尚無裝置回報版本</div>`}
       </div>
     </div>
 
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">🩺</span>直播源 24 小時健康</span><span class="count-pill">${mon && mon.lastTick ? "監控最近寫入 " + esc(relativeTime(new Date(mon.lastTick).toISOString(), nowMs)) : "監控尚未執行"}</span></div>
-      ${renderHistoryStrip(mon, nowMs)}
-    </div>
-
-    <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">🔔</span>最近警示</span><button type="button" class="btn-mini" onclick="showTab('alerts')">警示設定 ›</button></div>
+      <div class="block-head"><span class="block-title">${icon("alerts")}最近警示</span><button type="button" class="btn-mini" onclick="showTab('alerts')">警示設定 ›</button></div>
       ${renderAlertRows(mon && mon.log, nowMs, 5)}
     </div>
 
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">⚡</span>快速操作</span></div>
+      <div class="block-head"><span class="block-title">${icon("fast")}快速操作</span></div>
       <div class="quick">
         <button type="button" onclick="showTab('source')">📡 換直播源</button>
         <button type="button" onclick="showTab('auth')">🎟️ 產生啟動碼</button>
@@ -568,7 +587,7 @@ export function renderOverview(ctx) {
     </div>
 
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">🗂️</span>目前設定摘要</span></div>
+      <div class="block-head"><span class="block-title">${icon("system")}目前設定摘要</span></div>
       <div class="kv">
         <div class="item"><div class="k">設定版本</div><div class="v">v${esc(config.version)}</div></div>
         <div class="item"><div class="k">輪詢間隔</div><div class="v">${esc(config.pollIntervalMinutes)} 分鐘</div></div>
@@ -595,7 +614,7 @@ export function renderSourcePanel(ctx) {
   return `
     <form class="block" method="POST" action="/admin/save">
       <input type="hidden" name="_fields" value="source">
-      <div class="block-head"><span class="block-title"><span class="ic">📡</span>直播源</span></div>
+      <div class="block-head"><span class="block-title">${icon("source")}直播源</span></div>
       <div class="block-sub">含 token 的 m3u 清單網址。App 不內建任何 token，一律由這裡下發；換 token 只要改這裡，盒子下次輪詢（最長 ${esc(config.pollIntervalMinutes)} 分鐘）或按「重載頻道」遠端指令就會更新。</div>
       <label for="subscriptionUrl">訂閱網址（主線路）<span class="hint">例如 http://你的IP:5050/channel?type=m3u&amp;token=…（HTTP 連接埠對老盒子最穩）</span></label>
       <textarea id="subscriptionUrl" name="subscriptionUrl" spellcheck="false">${esc(config.subscriptionUrl)}</textarea>
@@ -719,7 +738,7 @@ export function renderCodesSection(ctx) {
   const used = list.filter((c) => c && c.status === "used").length;
   return `
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">🎟️</span>產生啟動碼</span></div>
+      <div class="block-head"><span class="block-title">${icon("auth")}產生啟動碼</span></div>
       <form method="POST" action="/admin/codes" class="gen-form">
         <input type="hidden" name="action" value="gen_batch">
         <div class="gen-grid">
@@ -815,11 +834,11 @@ export function renderDevicesSection(ctx) {
   return `
     <div class="block">
       <div class="block-head">
-        <span class="block-title"><span class="ic">📺</span>裝置清單</span>
+        <span class="block-title">${icon("devices")}裝置清單</span>
         <span class="count-pill">線上 ${online} · 共 ${list.length} 台</span>
       </div>
       <div class="block-sub">🟢 線上（15 分內有心跳）　🟡 今日曾上線　⚫ 離線。盒子每 90 秒心跳，遠端指令在下次心跳執行。</div>
-      <input type="text" class="search" id="devSearch" placeholder="🔍 搜尋編號 / 暱稱 / 機型 / 正在看的頻道" oninput="filterDevs()">
+      <input type="text" class="search" id="devSearch" aria-label="搜尋裝置與頻道" placeholder="🔍 搜尋編號 / 暱稱 / 機型 / 正在看的頻道" oninput="filterDevs()">
       <div class="filters" id="devFilters">
         <button type="button" class="fchip active" data-f="all" onclick="setDevFilter(this)">全部</button>
         <button type="button" class="fchip" data-f="online" onclick="setDevFilter(this)">線上</button>
@@ -990,7 +1009,7 @@ export function renderDeviceCard(d, config, latestVer, nowMs, hp) {
       ${devForm(idAttr, "delete", "🗑️ 刪除裝置紀錄", "danger", `確定刪除 ${esc(title)} 的紀錄？（盒子下次上線會重新登記，授權會消失）`)}`;
 
   const searchKey = (id + " " + nick + " " + model + " " + (d && d.now ? d.now : "")).toLowerCase().replace(/"/g, "");
-  return `<div class="dev-card${blocked ? " is-blocked" : ""}${onBackupNow ? " on-backup" : ""}" data-search="${esc(searchKey)}" data-online="${state === "online" ? 1 : 0}" data-authed="${authActive ? 1 : 0}" data-blocked="${blocked ? 1 : 0}" data-oldver="${isOld ? 1 : 0}" data-backup="${onBackupNow ? 1 : 0}" data-stall="${stallNow ? 1 : 0}">
+  return `<div class="dev-card${blocked ? " is-blocked" : ""}${onBackupNow ? " on-backup" : ""}" data-viewing="${esc(!blocked && state === "online" ? String(d.now || "").trim() : "")}" data-search="${esc(searchKey)}" data-online="${state === "online" ? 1 : 0}" data-authed="${authActive ? 1 : 0}" data-blocked="${blocked ? 1 : 0}" data-oldver="${isOld ? 1 : 0}" data-backup="${onBackupNow ? 1 : 0}" data-stall="${stallNow ? 1 : 0}">
     <div class="dev-head">
       <div class="dev-title"><span class="sdot ${state}" title="${stateText}"></span><div><div class="dev-name">${esc(title)}</div><div class="dev-id mono">${idAttr}</div></div></div>
       <div class="dev-badges">${badges}</div>
@@ -1043,7 +1062,7 @@ export function renderAlertsPanel(ctx) {
 
   return `
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">🔔</span>警示通知（Telegram）</span>${mon && mon.lastTick ? `<span class="count-pill">監控最近寫入 ${esc(relativeTime(new Date(mon.lastTick).toISOString(), nowMs))}</span>` : `<span class="count-pill">監控尚未執行</span>`}</div>
+      <div class="block-head"><span class="block-title">${icon("alerts")}警示通知（Telegram）</span>${mon && mon.lastTick ? `<span class="count-pill">監控最近寫入 ${esc(relativeTime(new Date(mon.lastTick).toISOString(), nowMs))}</span>` : `<span class="count-pill">監控尚未執行</span>`}</div>
       ${statusBanner}
       <details class="howto" ${hasToken ? "" : "open"}>
         <summary>怎麼拿 Bot Token 和 Chat ID？（3 步，約 2 分鐘）</summary>
@@ -1077,7 +1096,7 @@ export function renderAlertsPanel(ctx) {
     </div>
 
     <div class="block">
-      <div class="block-head"><span class="block-title"><span class="ic">🩺</span>直播源 24 小時健康</span>
+      <div class="block-head"><span class="block-title">${icon("clock")}直播源 24 小時健康</span>
         <form method="POST" action="/admin/alerts" style="margin:0"><input type="hidden" name="action" value="run"><button class="btn-mini btn-info">▶ 立即檢查一次</button></form></div>
       ${renderHistoryStrip(mon, nowMs)}
     </div>
@@ -1201,7 +1220,7 @@ export function renderSystemPanel(ctx) {
   return `
     <form class="block" method="POST" action="/admin/save">
       <input type="hidden" name="_fields" value="system">
-      <div class="block-head"><span class="block-title"><span class="ic">⚙️</span>系統設定</span></div>
+      <div class="block-head"><span class="block-title">${icon("system")}系統設定</span></div>
       <label for="pollIntervalMinutes">盒子重載頻道間隔（分鐘）<span class="hint">10～1440；心跳（封鎖／傳話／指令）固定 90 秒，不受此影響</span></label>
       <input type="number" id="pollIntervalMinutes" name="pollIntervalMinutes" min="10" max="1440" value="${esc(config.pollIntervalMinutes)}">
       <label for="fontScale">全域字體大小<span class="hint">「自動」＝電視盒放大 1.4 倍、手機平板維持標準；長輩看不清楚可選「大」或「特大」。個別裝置可在「裝置」分頁覆蓋。</span></label>

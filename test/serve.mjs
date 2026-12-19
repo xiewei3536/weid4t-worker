@@ -80,13 +80,13 @@ const server = http.createServer(async (req, res) => {
     response.headers.forEach((v, k) => { h[k] = v; });
     res.writeHead(response.status, h);
     res.end(out);
-    console.log(new Date().toISOString().slice(11, 19), req.method, req.url, response.status, out.length);
+    console.log(new Date().toISOString().slice(11, 19), req.method, new URL(url).pathname, response.status, out.length);
   } catch (err) {
     console.error(err);
     res.writeHead(500);
     res.end("error");
   }
 });
-server.listen(port, "0.0.0.0", () => {
-  console.log(`WeiTV worker preview on http://localhost:${port}  (admin pw: ${password}, kv writes counter live)`);
+server.listen(port, "127.0.0.1", () => {
+  console.log(`WeiTV worker preview on http://localhost:${port}`);
 });

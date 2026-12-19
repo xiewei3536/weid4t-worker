@@ -437,7 +437,7 @@ export async function handleAdminTest(request, env) {
     let channel = "";
     let stream = null;
     if (p.ok && preview.count > 0) {
-      const ch = pickProbeChannel(text, targetUrl);
+      const ch = pickProbeChannel(text, p.url);
       if (ch) {
         channel = ch.name;
         stream = await probeStream(ch.url);
