@@ -174,7 +174,7 @@ X-Home-Key: <選用>
 
 1. GitHub 建 **Fine-grained token**:只給 `weid4t-app` 的 **Contents: Read-only**。
 2. Cloudflare → `weid4t-worker` → **Settings → Variables and Secrets → + Add → Secret**:Name `GITHUB_TOKEN` → **Deploy**。
-3. 系統分頁會顯示最新版、大小、更新說明與各版本台數;可「重新讀取最新版」;不想長輩看到更新視窗可關閉「有新版 App 時提示更新」。
+3. 系統分頁會顯示最新版、大小、更新說明與各版本台數;Release 說明裡第一條 `---` 之前的文字會顯示在電視的更新視窗(寫給看電視的人),後面的只有管理員看得到;可「重新讀取最新版」;不想長輩看到更新視窗可關閉「有新版 App 時提示更新」。
 
 ---
 

@@ -507,7 +507,7 @@ export function renderSourcePanel(ctx) {
         <button type="button" class="b b2" data-act="test" data-which="backup">${icon("play")}<span>測試備援</span></button>
       </div>
       <div id="testResult" class="result" hidden></div>
-      <div id="testResultBackup" class="result" hidden></div>`, { form: "/admin/save", sub: `App 不內建任何網址，一律由這裡下發。換網址只要改這裡，電視最慢 ${esc(config.pollIntervalMinutes)} 分鐘內套用；想立刻套用，按下面的「全部重新載入」。` })}
+      <div id="testResultBackup" class="result" hidden></div>`, { form: "/admin/save", sub: `App 不內建任何網址，一律由這裡下發。換網址只要改這裡，開著的電視約 90 秒內自己換過去（App 1.0.0.30 以前的最慢 ${esc(config.pollIntervalMinutes)} 分鐘，想立刻換就按下面的「全部重新載入」）。` })}
     ${card("全部電視重新載入", act("/admin/device", { action: "cmd_all", value: "reload" }, "全部重新載入頻道", { icon: "refresh", confirm: "讓所有電視重新載入頻道？播放會中斷約 2 秒。" }), { sub: "換完直播源不想等，就讓所有電視現在重抓一次清單，約 90 秒內生效。" })}`;
 }
 

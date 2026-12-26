@@ -2,6 +2,7 @@
  * Worker 端到端測試（Node 18+，零依賴）：node test/run.mjs
  * 用 MockKV 模擬 KV，直接呼叫 worker.fetch 驗證所有端點與相容性。
  */
+import { tvNotes } from "../src/api.js";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 import { MockKV } from "./mockkv.mjs";
@@ -894,9 +895,25 @@ function statusMock(tg, byHost, realFetch) {
   };
 }
 
-await test("/api/health 回報 build 3.0.0", async () => {
+await test("更新說明：分隔線之前的才給電視看", () => {
+  assert.equal(tvNotes("換新畫面\r\n・更快\r\n\r\n---\r\n\r\n### 給裝機的人\r\n- x"), "換新畫面\n・更快");
+  assert.equal(tvNotes("沒有分隔線 a--b\n第二行"), "沒有分隔線 a--b\n第二行");
+  assert.equal(tvNotes(null), "");
+});
+
+await test("啟動頁說明：沒改過的舊預設文字換成新的，自己寫的不動", async () => {
+  const old = "請輸入啟動碼以開通本機。\n如需協助,請聯絡您的服務人員。";
+  for (const [stored, want] of [[old, /家人給您的啟動碼/], [old.replace("\n", "\r\n"), /家人給您的啟動碼/], ["打給阿明", /^打給阿明$/]]) {
+    const env = makeEnv();
+    await env.CONFIG_KV.put("config", JSON.stringify({ version: 3, activationText: stored }));
+    const c = (await call(env, "/api/config?id=tv-aaaa1111&m=x")).json;
+    assert.match(c.activationText, want);
+  }
+});
+
+await test("/api/health 回報 build 3.0.1", async () => {
   const h = (await call(makeEnv(), "/api/health")).json;
-  assert.equal(h.build, "3.0.0");
+  assert.equal(h.build, "3.0.1");
 });
 
 await test("2.3：備援直播源 — 驗證、儲存、下發條件、舊表單不清掉、操作紀錄與歷史遮罩 token、直播源分頁兩顆測試鈕", async () => {

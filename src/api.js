@@ -804,6 +804,11 @@ export async function getLatestRelease(env, force) {
   return result;
 }
 
+/** 電視的更新視窗只放得下幾行：Release 說明第一條分隔線（---）之前是寫給看電視的人的，後面給裝機的人看，不下發 */
+export function tvNotes(body) {
+  return String(body || "").replace(/\r\n/g, "\n").split(/\n\s*-{3,}\s*\n/)[0].trim();
+}
+
 /**
  * GET /api/update — 公開查詢最新 App 版本。
  * 管理員關閉 OTA 時回零值，讓所有版本的 App 都不再提示。
@@ -821,7 +826,7 @@ export async function handleUpdateInfo(request, env) {
     : {
         version: rel.version,
         name: rel.name,
-        notes: rel.notes,
+        notes: tvNotes(rel.notes),
         url: new URL("/dl/latest.apk", request.url).toString(),
         size: rel.size,
       };

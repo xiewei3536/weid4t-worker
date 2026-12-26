@@ -511,7 +511,7 @@ export async function handleAdminSave(request, env) {
   return respond(
     request,
     true,
-    `${what}已儲存` + (fields === "source" ? `，電視最慢 ${updated.pollIntervalMinutes} 分鐘內換過去；想立刻換就按「全部重新載入頻道」` : fields === "alerts" ? "" : "，開著的電視約 90 秒內套用"),
+    `${what}已儲存` + (fields === "source" ? `，開著的電視約 90 秒內自己換過去（App 1.0.0.30 以前的最慢 ${updated.pollIntervalMinutes} 分鐘，想立刻換就按「全部重新載入頻道」）` : fields === "alerts" ? "" : "，開著的電視約 90 秒內套用"),
     { version: updated.version, refresh: ["overview", "system"].concat({ source: ["home", "source"], home: ["home"], alerts: ["alerts"], notice: ["notice"], marquee: ["notice"], auth: ["auth", "devices"] }[fields] || []), channels: fields === "source" },
     updated
   );

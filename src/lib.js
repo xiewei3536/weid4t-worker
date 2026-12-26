@@ -37,7 +37,7 @@ export const HOME_FRESH_MS = 2 * 60 * 60 * 1000;
 export const HOME_BOX_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** 程式版本（/api/health 回傳，部署後用來確認新版已生效） */
-export const BUILD = "3.0.0";
+export const BUILD = "3.0.1";
 
 /** 管理密碼猜錯限速：同一 IP 每 10 分鐘最多幾次 */
 export const ADMIN_RL_MAX = 20;
@@ -84,6 +84,9 @@ export const ACTIVATE_RL_TTL_SEC = 600;
 
 /* ────────────────────────── 預設設定 ────────────────────────── */
 
+/** 2.x 的啟動頁說明。沒改過的話，讀設定時換成新的寫法（見 loadConfig） */
+const OLD_ACTIVATION_TEXT = "請輸入啟動碼以開通本機。\n如需協助,請聯絡您的服務人員。";
+
 /**
  * 第一次讀取時若 KV 還沒有資料，就回傳這份並寫入 KV。
  * subscriptionUrl 預設「留空」（公開範本不含任何 token）。
@@ -106,7 +109,7 @@ export const DEFAULT_CONFIG = {
   // ── 授權機制 ──
   requireActivation: false,
   activationTitle: "歡迎使用偉電視",
-  activationText: "請輸入啟動碼以開通本機。\n如需協助,請聯絡您的服務人員。",
+  activationText: "請輸入家人給您的啟動碼，輸入一次就好。\n不會用的話，打電話給幫您裝電視的人。",
   codeDigits: 8,
   // ── 盒子畫面（全域預設；裝置可個別覆蓋字體） ──
   // fontScale：auto（電視自動放大）/ normal / large / xlarge
@@ -207,6 +210,7 @@ export async function loadConfig(env) {
   }
   const merged = { ...DEFAULT_CONFIG, ...stored };
   if (!isValidFontScale(merged.fontScale)) merged.fontScale = "auto";
+  if (String(merged.activationText).replace(/\r\n/g, "\n") === OLD_ACTIVATION_TEXT) merged.activationText = DEFAULT_CONFIG.activationText;
   return merged;
 }
 
