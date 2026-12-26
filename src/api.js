@@ -20,6 +20,7 @@ import {
   ACTIVATE_RL_TTL_SEC,
   ADMIN_RL_MAX,
   ADMIN_RL_TTL_SEC,
+  ASSIST_BEAT_SEC,
   BUILD,
   CODE_LIST_MAX,
   CODE_PREFIX,
@@ -61,6 +62,7 @@ import {
   stripAdminFields,
   timingSafeEqual,
 } from "./lib.js";
+import { noteDay, noteReminder, remindersFor } from "./care.js";
 
 /* ================================================================
  *  GET /api/config
@@ -106,6 +108,11 @@ export async function handleGetConfig(request, env, ctx) {
     fontScale: effectiveFontScale(dev, config),
     showClock: !!config.showClock,
     otaEnabled: config.otaEnabled !== false,
+    // 音量拉平（App 1.0.0.31+）；這台要顯示的定時提醒
+    autoVolume: config.autoVolume !== false,
+    reminders: dev && dev.id && !blocked && auth.authorized ? remindersFor(config, dev.id) : [],
+    // 心跳秒數：0 = 照 App 預設（90 秒）；協助模式中改短，指令幾秒就到
+    beatSec: dev && (Date.parse(dev.assistUntil) || 0) > nowMs ? ASSIST_BEAT_SEC : 0,
     // 待送達的遠端指令（App 執行後以 ack=<id> 回報）
     cmd: dev ? pendingCmd(dev, nowMs) : null,
     // 伺服器時間：老盒子 NTP 不通時可拿來校時
@@ -199,6 +206,8 @@ export async function saveDeviceAdmin(env, id, adm) {
  *   ln  目前播放所用線路（0 = 主線路、1 = 備援線路）
  *   rb  近 10 分鐘卡頓次數  rs 卡頓合計毫秒  zt 換台到出畫面毫秒（中位數）
  *   bf  目前緩衝秒數  bw 下載速度估計 kbps（App 1.0.0.29+）
+ *   rem 定時提醒回報 <id>:<s 已顯示 | o 按了知道了>:<HHmm>（App 1.0.0.31+）
+ * 寫回時順手記作息（dev.days：今天幾點開、看多久），不多花寫入次數。
  */
 export async function touchDevice(request, env, ctx) {
   const url = new URL(request.url);
@@ -260,14 +269,17 @@ export async function touchDevice(request, env, ctx) {
     const fs = (q.get("fs") || "").slice(0, 16);
     if (fs !== dev.fs) { dev.fs = fs; if (sinceWrite >= 3 * 60 * 1000) mustWrite = true; }
   }
+  // 協助模式中，管理員正盯著這台看：換台立刻寫，不等 3 分鐘
+  const assisting = !!(adm && (Date.parse(adm.assistUntil) || 0) > now.getTime());
   if (q.has("now")) {
     const nowCh = (q.get("now") || "").slice(0, 60);
     if (nowCh !== dev.now) {
       dev.now = nowCh;
       dev.nowAt = iso;
-      if (sinceWrite >= 3 * 60 * 1000) mustWrite = true;
+      if (assisting || sinceWrite >= 3 * 60 * 1000) mustWrite = true;
     }
   }
+  if (q.has("rem") && noteReminder(dev, q.get("rem"), now.getTime())) mustWrite = true;
   if (q.has("pe")) {
     // 播放健康：重連次數變了（尤其從 0 變多、或恢復到 0）就記下來，讓管理員遠端看得到「這台一直在重連」
     const pe = Math.max(0, Math.min(999, parseIntOr(q.get("pe"), 0)));
@@ -340,6 +352,7 @@ export async function touchDevice(request, env, ctx) {
 
   if (mustWrite) {
     dev.count = (typeof dev.count === "number" ? dev.count : 0) + 1;
+    noteDay(dev, now.getTime(), isNew ? 0 : sinceWrite);
     dev.lastWrite = iso;
     const merged = mergeDevice(dev, adm);
     // 沒授權的新裝置先給 7 天壽命（沒人核准就自動清掉）；已授權或非新裝置永久保存

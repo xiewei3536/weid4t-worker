@@ -7,7 +7,8 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "tail": "wrangler tail",
-    "test": "node test/run.mjs",
+    "stamp": "node scripts/stamp.mjs",
+    "test": "node scripts/stamp.mjs --check && node test/run.mjs",
     "preview": "node test/serve.mjs 8787 test"
   },
   "devDependencies": {

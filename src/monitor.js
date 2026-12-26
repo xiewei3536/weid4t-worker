@@ -6,7 +6,9 @@
  *      有設備援線路時兩條都讀，各自一套狀態機
  *   2. 記 24 小時健康歷史（15 分鐘一格，主線路），總覽畫成色條與可用率
  *   3. 狀態轉變達門檻 → Telegram 通知管理員：直播源異常與恢復（主線路壞但備援正常 → 較不緊急；兩條都壞 → 緊急）、
- *      重點盒子離線與回來、盒子載入頻道失敗、盒子播放常卡（App 1.0.0.29+ 回報）
+ *      電視離線與回來、盒子載入頻道失敗、盒子播放常卡（App 1.0.0.29+ 回報）、
+ *      報平安（平常這時間早開電視了、今天還沒開）、提醒沒按「知道了」
+ *   4. 抓清單測播放時順手整理頻道目錄（catalog.js；內容變了才寫）
  * 所有狀態存 KV 一把 key（mon:state）；沒變化時最多每 15 分鐘寫一次，免費方案也夠用。
  * 順便整理「已授權盒子的公網 IP」（mon:state.homeIps），給家用代理免金鑰登記判斷同一個家用。
  */
@@ -25,8 +27,11 @@ import {
   relativeTime,
   smoothness,
   speedText,
+  taipeiParts,
 } from "./lib.js";
 import { loadDevices } from "./api.js";
+import { careState, cleanReminders, minText, reminderStatus } from "./care.js";
+import { updateCatalog } from "./catalog.js";
 import { probeLine, probeSummary, probeText, workerFetch } from "./probe.js";
 
 export const HIST_STEP_MS = 15 * 60 * 1000;
@@ -230,6 +235,14 @@ export function telegramReady(config) {
   return !!(config && config.alertsEnabled && isValidTgToken(config.tgBotToken) && String(config.tgChatId || "").trim());
 }
 
+/**
+ * Telegram 的 HTML 模式只留我們自己的 <b>，其他 < 和 & 都跳脫。
+ * 暱稱或台名帶「&」「<」時（例如 A&E），沒跳脫的話 Telegram 會整則退回，警示就收不到。
+ */
+export function tgHtml(text) {
+  return String(text == null ? "" : text).replace(/&(?!(?:amp|lt|gt|quot);)/g, "&amp;").replace(/<(?!\/?b>)/g, "&lt;");
+}
+
 /** 送一則 Telegram 訊息（HTML）。回 { ok, error } */
 export async function sendTelegram(config, text) {
   if (!isValidTgToken(config && config.tgBotToken)) return { ok: false, error: "Bot Token 格式不正確（應為 123456789:AAxxxx…）" };
@@ -242,7 +255,7 @@ export async function sendTelegram(config, text) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
+      body: JSON.stringify({ chat_id: chatId, text: tgHtml(text), parse_mode: "HTML", disable_web_page_preview: true }),
     });
     clearTimeout(timer);
     let j = null;
@@ -309,6 +322,8 @@ export async function runMonitorTick(env, nowMs, opts) {
     probeOn && config.subscriptionUrl ? probeLine(config.subscriptionUrl, nowMs).catch(() => null) : noProbe,
     probeOn && hasBackup ? probeLine(config.backupSubscriptionUrl, nowMs).catch(() => null) : noProbe,
   ]);
+  // 剛抓到的清單順手整理成頻道目錄（電視牆、看圖選台用）；內容沒變不寫
+  if (pr && pr.listText) await updateCatalog(env, config.subscriptionUrl, pr.listText, nowMs).catch(() => null);
   let changed = false;
   if (recordProbe(st.src, pr)) changed = true;
   if (hasBackup && recordProbe(st.bsrc, bpr)) changed = true;
@@ -336,9 +351,9 @@ export async function runMonitorTick(env, nowMs, opts) {
   const bsrc = st.bsrc;
   const bothDownEvent = () => ({
     kind: "both_down",
-    text: `🔴 <b>主線路與備援線路都異常</b>（緊急）\n主線路：${lineBrief(state, ss, src)}${src.ip ? " · 出口 IP " + src.ip : ""}\n備援線路：${lineBrief(bstate, bss, bsrc)}${bsrc.ip ? " · 出口 IP " + bsrc.ip : ""}\n盒子可能沒有畫面，請盡快登入 VPS 執行 4gtv doctor。`,
+    text: `🔴 <b>主線路與備援線路都異常</b>（緊急）\n主線路：${lineBrief(state, ss, src)}${src.ip ? " · 出口 IP " + src.ip : ""}\n備援線路：${lineBrief(bstate, bss, bsrc)}${bsrc.ip ? " · 出口 IP " + bsrc.ip : ""}\n電視可能沒有畫面，請盡快登入 VPS 執行 4gtv doctor。`,
   });
-  const backupHint = hasBackup ? "\n已設備援線路（沒有看門狗資料），盒子會自動嘗試改用它。" : "";
+  const backupHint = hasBackup ? "\n已設備援線路（沒有看門狗資料），電視會自動嘗試改用它。" : "";
 
   // ── 直播源（主線路）──
   if (isDown(state)) {
@@ -355,17 +370,17 @@ export async function runMonitorTick(env, nowMs, opts) {
       } else if (bstate === "ok") {
         events.push({
           kind: "src_down_bk",
-          text: `🟡 <b>主線路異常</b>（已 ${mins} 分鐘，較不緊急）\n原因：${lineBrief(state, ss, src)}\n備援線路正常 → 盒子會自動改用備援線路，暫時不影響觀看。\n看門狗會自動處理主線路${actionText(src.lastAction) ? "（最近處置：" + actionText(src.lastAction) + "）" : ""}；30 分鐘內沒恢復再登入 VPS 查看。`,
+          text: `🟡 <b>主線路異常</b>（已 ${mins} 分鐘，較不緊急）\n原因：${lineBrief(state, ss, src)}\n備援線路正常 → 電視會自動改用備援線路，暫時不影響觀看。\n看門狗會自動處理主線路${actionText(src.lastAction) ? "（最近處置：" + actionText(src.lastAction) + "）" : ""}；30 分鐘內沒恢復再登入 VPS 查看。`,
         });
       } else if (homeUsable) {
         events.push({
           kind: "src_down_bk",
-          text: `🟡 <b>主線路異常</b>（已 ${mins} 分鐘，較不緊急）\n原因：${lineBrief(state, ss, src)}\n家用備援在線 → ${homePrimary ? "同一個家的盒子本來就以家用代理為主線路，不受影響" : "同一個家的盒子會自動改用家用代理（區網直連），不影響觀看"}；其他地點的盒子仍會受影響。\n看門狗會自動處理主線路${actionText(src.lastAction) ? "（最近處置：" + actionText(src.lastAction) + "）" : ""}；30 分鐘內沒恢復再登入 VPS 查看。`,
+          text: `🟡 <b>主線路異常</b>（已 ${mins} 分鐘，較不緊急）\n原因：${lineBrief(state, ss, src)}\n家用備援在線 → ${homePrimary ? "同一個家的電視本來就以家用代理為主線路，不受影響" : "同一個家的電視會自動改用家用代理（區網直連），不影響觀看"}；其他地點的電視仍會受影響。\n看門狗會自動處理主線路${actionText(src.lastAction) ? "（最近處置：" + actionText(src.lastAction) + "）" : ""}；30 分鐘內沒恢復再登入 VPS 查看。`,
         });
       } else if (state === "stale") {
         events.push({
           kind: "src_stale",
-          text: `⚠️ <b>直播源伺服器沒回報</b>\n看門狗已 ${mins} 分鐘沒更新狀態${ss && ss._unreachable ? "（連不上主機：" + ss._unreachable + "）" : ""}，VPS 可能離線、關機或排程停了。\n請確認 VPS 是否開著（盒子若還能播，是舊快取撐著）。${backupHint}`,
+          text: `⚠️ <b>直播源伺服器沒回報</b>\n看門狗已 ${mins} 分鐘沒更新狀態${ss && ss._unreachable ? "（連不上主機：" + ss._unreachable + "）" : ""}，VPS 可能離線、關機或排程停了。\n請確認 VPS 是否開著（電視若還能播，是舊快取撐著）。${backupHint}`,
         });
       } else if (src.reason === "probe") {
         events.push({
@@ -403,7 +418,7 @@ export async function runMonitorTick(env, nowMs, opts) {
         } else {
           events.push({
             kind: "bsrc_down",
-            text: `🟡 <b>備援線路異常</b>（已 ${minsSince(bsrc.downSince)} 分鐘，不影響觀看）\n原因：${lineBrief(bstate, bss, bsrc)}${bsrc.ip ? " · 出口 IP " + bsrc.ip : ""}\n主線路正常，盒子不受影響；但主線路再出問題時就沒有備援可切，有空再處理。`,
+            text: `🟡 <b>備援線路異常</b>（已 ${minsSince(bsrc.downSince)} 分鐘，不影響觀看）\n原因：${lineBrief(bstate, bss, bsrc)}${bsrc.ip ? " · 出口 IP " + bsrc.ip : ""}\n主線路正常，電視不受影響；但主線路再出問題時就沒有備援可切，有空再處理。`,
           });
         }
       }
@@ -427,7 +442,6 @@ export async function runMonitorTick(env, nowMs, opts) {
     devices = [];
     devOk = false;
   }
-  st.devError = devices.length === 0 && false;
   // 已授權盒子的公網 IP（家用代理免金鑰登記靠它判斷「同一個家」，不必每次登記都列舉裝置）；組合變了才算變化
   if (devOk) {
     const homeIps = devices.filter((d) => homeBoxEligible(d, nowMs)).map((d) => [String(d.ip), String(d.id)])
@@ -436,27 +450,57 @@ export async function runMonitorTick(env, nowMs, opts) {
   }
   const offMs = Math.max(30, parseIntOr(config.alertDeviceOfflineMin, 180)) * 60000;
   const ids = new Set();
+  const nags = cleanReminders(config.reminders).filter((r) => r.on && r.nag);
+  const local = taipeiParts(nowMs);
+  const localDay = local.ymd;
   const stalling = [];   // 這一輪線上、而且回報「常卡」的盒子
   for (const d of devices) {
     if (!d || !d.id) continue;
     ids.add(d.id);
     const ds = st.dev[d.id] || (st.dev[d.id] = {});
-    const name = d.nick ? `${d.nick}（${d.id}）` : d.id;
+    const name = d.nick ? d.nick + (d.group ? `（${d.group}）` : "") : d.id;
     const seen = Date.parse(d.lastSeen) || 0;
     const offFor = nowMs - seen;
     if (d.watch === true) {
       if (offFor >= offMs && !ds.offAlerted) {
         ds.offAlerted = true;
         changed = true;
-        events.push({ kind: "dev_off", text: `⚫ <b>重點盒子離線</b> ${name}\n已 ${Math.round(offFor / 60000)} 分鐘沒有心跳（可能斷電、斷網或被關機）。\n上次上線 ${formatTaipeiFull(d.lastSeen)}${d.now ? "，當時在看 " + d.now : ""}` });
+        events.push({ kind: "dev_off", who: name, text: `⚫ <b>電視離線</b> ${name}\n已 ${Math.round(offFor / 60000)} 分鐘沒有回報（可能斷電、斷網或被關機）。\n上次上線 ${formatTaipeiFull(d.lastSeen)}${d.now ? "，當時在看 " + d.now : ""}` });
       } else if (offFor < ONLINE_MS && ds.offAlerted) {
         ds.offAlerted = false;
         changed = true;
-        events.push({ kind: "dev_on", text: `🟢 <b>盒子回來了</b> ${name}${d.now ? "\n正在看 " + d.now : ""}` });
+        events.push({ kind: "dev_on", who: name, text: `🟢 <b>電視回來了</b> ${name}${d.now ? "\n正在看 " + d.now : ""}` });
       }
     } else if (ds.offAlerted) {
       ds.offAlerted = false;
       changed = true;
+    }
+    // 報平安：平常這時間早就開電視了，今天比平常晚兩小時以上還沒開 → 一天通知一次；之後開了再報一聲
+    if (d.care === true && !d.blocked) {
+      const c = careState(d, nowMs);
+      if (c.state === "late" && ds.careDay !== localDay) {
+        ds.careDay = localDay;
+        ds.careOpen = false;
+        changed = true;
+        events.push({ kind: "care_late", who: name, text: `🟠 <b>今天還沒開電視</b> ${name}\n平常大約 ${minText(c.usual)} 就會開，現在 ${local.hm} 還沒有動靜。\n上次看電視 ${formatTaipeiFull(d.lastSeen)}${d.now ? "，當時在看 " + d.now : ""}。方便的話打個電話問問。` });
+      } else if (c.state === "ok" && ds.careDay === localDay && !ds.careOpen) {
+        ds.careOpen = true;
+        changed = true;
+        events.push({ kind: "care_ok", who: name, text: `🟢 <b>開電視了</b> ${name}\n今天 ${c.first} 打開${d.now ? "，正在看 " + d.now : ""}。` });
+      }
+    }
+    // 提醒沒按「知道了」：過了 30 分鐘還沒按就通知一次（每則每天一次）
+    for (const r of nags) {
+      if (d.blocked || (r.to.length && !r.to.includes(d.id))) continue;
+      const rs = reminderStatus(r, d, nowMs);
+      const late = local.minutes - (Number(r.hm.slice(0, 2)) * 60 + Number(r.hm.slice(3)));
+      if ((rs.state !== "shown" && rs.state !== "miss") || late < 30 || late > 180) continue;
+      const key = r.id + "@" + localDay;
+      const done = ds.nag && typeof ds.nag === "object" ? ds.nag : {};
+      if (done[r.id] === localDay) continue;
+      ds.nag = { ...Object.fromEntries(Object.entries(done).filter(([, v]) => v === localDay)), [r.id]: localDay };
+      changed = true;
+      events.push({ kind: "rem_miss", who: name, text: `🔔 <b>提醒還沒按「知道了」</b> ${name}\n${r.hm}「${r.text}」${rs.state === "shown" ? `已在 ${rs.at} 顯示在電視上，過了 ${late} 分鐘還沒按。` : "沒有顯示出來，當時電視多半沒開。"}`, key });
     }
     // 播放卡頓（App 1.0.0.29+ 心跳回報）：記連續幾輪都常卡
     const sm = offFor < ONLINE_MS ? smoothness(d, nowMs) : null;
@@ -473,7 +517,7 @@ export async function runMonitorTick(env, nowMs, opts) {
       if (nowMs - at <= 15 * 60000 && (!ds.failAlertAt || nowMs - ds.failAlertAt >= 3600000)) {
         ds.failAlertAt = nowMs;
         changed = true;
-        events.push({ kind: "dev_fail", text: `⚠️ <b>盒子載入頻道失敗</b> ${name}\n${relativeTime(d.lastResultAt, nowMs)}回報抓不到清單（改用快取播放）。${state === "bad" || state === "stale" ? "直播源目前也異常，多半是同一件事。" : "直播源看起來正常，可能是該盒子的網路。"}` });
+        events.push({ kind: "dev_fail", who: name, text: `⚠️ <b>電視載入頻道失敗</b> ${name}\n${relativeTime(d.lastResultAt, nowMs)}回報抓不到清單（改用快取播放）。${state === "bad" || state === "stale" ? "直播源目前也異常，多半是同一件事。" : "直播源看起來正常，可能是那台電視的網路。"}` });
       }
     }
   }
@@ -490,13 +534,14 @@ export async function runMonitorTick(env, nowMs, opts) {
       const hint = isDown(state)
         ? "直播源目前也異常，多半是同一件事。"
         : others > 0
-        ? `同時還有 ${others} 台盒子也在卡 → 多半是直播源主機或線路，請看管理中心總覽的「播放品質」。`
+        ? `同時還有 ${others} 台電視也在卡 → 多半是直播源主機或線路，請看管理中心的總覽。`
         : typeof d.bw === "number" && d.bw > 0 && d.bw < 4000
         ? `這台的下載速度只有 ${speedText(d.bw)}（看一台約需 2.5 Mbps）→ 多半是那個家的網路或 Wi-Fi 訊號。`
-        : "其他盒子沒有回報卡頓 → 多半是那個家的網路或 Wi-Fi；持續發生再請對方重開分享器、盒子離分享器近一點。";
+        : "其他電視沒有回報卡頓 → 多半是那個家的網路或 Wi-Fi；持續發生再請對方重開分享器、電視盒離分享器近一點。";
       events.push({
         kind: "dev_stall",
-        text: `📶 <b>盒子播放卡頓</b> ${it.name}\n${it.sm.text}${d.now ? "\n正在看 " + d.now + (d.ln === 1 ? "（備援線路）" : "") : ""}\n${hint}`,
+        who: it.name,
+        text: `📶 <b>電視播放卡頓</b> ${it.name}\n${it.sm.text}${d.now ? "\n正在看 " + d.now + (d.ln === 1 ? "（備援線路）" : "") : ""}\n${hint}`,
       });
     }
   }
@@ -522,7 +567,7 @@ export async function runMonitorTick(env, nowMs, opts) {
         status = r.ok ? "sent" : "failed: " + r.error;
       }
     }
-    st.log.unshift({ at: new Date(nowMs).toISOString(), kind: ev.kind, text: ev.text.replace(/<[^>]+>/g, ""), status });
+    st.log.unshift({ at: new Date(nowMs).toISOString(), kind: ev.kind, ...(ev.who ? { who: ev.who } : {}), text: ev.text.replace(/<\/?b>/g, ""), status });
   }
   st.log = st.log.slice(0, LOG_MAX);
   st.lastTick = nowMs;

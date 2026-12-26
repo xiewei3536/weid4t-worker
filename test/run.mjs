@@ -53,7 +53,10 @@ async function test(name, fn) {
     console.log("  ✓", name);
   } catch (err) {
     failures.push([name, err]);
-    console.log("  ✕", name, "\n     ", (err && err.message) || err);
+    // 整頁 HTML 的比對失敗時訊息會長到看不見重點：只印第幾行、要找什麼
+    const at = /run\.mjs:(\d+)/.exec((err && err.stack) || "");
+    const what = err && err.expected instanceof RegExp ? `${err.operator === "doesNotMatch" ? "不該有" : "找不到"} ${err.expected}` : String((err && err.message) || err).slice(0, 300);
+    console.log("  ✕", name, `\n      第 ${at ? at[1] : "?"} 行：${what}`);
   }
 }
 
@@ -409,21 +412,26 @@ await test("總覽顯示直播源伺服器看門狗狀態（status.json）", asy
     return realFetch(url, init);
   };
   try {
-    const p = await call(env, "/admin/partial?name=overview");
+    const o = await call(env, "/admin/partial?name=overview");
     assert.equal(hit, 1);
-    assert.match(p.text, /直播源伺服器 <b>異常<\/b>/);
+    assert.match(o.text, /data-level="red"/);
+    assert.match(o.text, /直播源異常：上游 4gtv 不通/);
+    assert.match(o.text, /訊號在官方到主機這段斷了/, "訊號圖指出斷在哪一段");
+    const p = await call(env, "/admin/partial?name=source");
+    assert.match(p.text, /直播源 <b>異常<\/b>/);
     assert.match(p.text, /187\.15\.1\.1/);
     assert.match(p.text, /更換出口節點/);
     // 健康 + 過期回報
     globalThis.fetch = async (url, init) => String(url).includes("/status.json")
       ? new Response(JSON.stringify({ healthy: true, consecutive_failures: 0, public_ip: "1.1.1.1", checked_at_ms: Date.now() - 2 * 3600000 }), { headers: { "Content-Type": "application/json" } })
       : realFetch(url, init);
-    const p2 = await call(env, "/admin/partial?name=overview");
+    const p2 = await call(env, "/admin/partial?name=source");
     assert.match(p2.text, /沒再回報/);
     // 沒有 status.json（第三方源）→ 不顯示、不出錯
     globalThis.fetch = async (url, init) => String(url).includes("/status.json") ? new Response("nf", { status: 404 }) : realFetch(url, init);
-    const p3 = await call(env, "/admin/partial?name=overview");
-    assert.ok(!p3.text.includes("直播源伺服器"));
+    const p3 = await call(env, "/admin/partial?name=source");
+    assert.equal(p3.status, 200);
+    assert.ok(!/看門狗|class="lane /.test(p3.text));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -474,7 +482,7 @@ await test("心跳回報播放健康（pe / le / up）→ 裝置卡與總覽顯�
   assert.match(p.text, /HTTP 500/);
   const o = await call(env, "/admin/partial?name=overview");
   assert.match(o.text, /播放不穩/);
-  assert.match(o.text, /head-card (yellow|red)/);
+  assert.match(o.text, /data-level="(yellow|red)"/);
   // 恢復 → 正常
   await call(env, "/api/config?id=tv-1&m=Box&v=1.0.0.26&pe=0");
   dev = await env.CONFIG_KV.get("dev:tv-1", { type: "json" });
@@ -608,7 +616,7 @@ await test("監控：重點盒子離線 / 回來、載入失敗每小時一則�
     await env.CONFIG_KV.put("dev:tv-c", JSON.stringify({ id: "tv-c", nick: "阿嬤房", lastSeen: new Date(T - 60000).toISOString(), lastOk: false, lastResultAt: new Date(T - 120000).toISOString() }));
     let r = await runMonitorTick(env, T);
     assert.equal(tg.length, 2, JSON.stringify(tg));
-    assert.ok(tg.some((t) => /重點盒子離線/.test(t) && /客廳/.test(t)));
+    assert.ok(tg.some((t) => /電視離線/.test(t) && /客廳/.test(t) && !/tv-a/.test(t)));
     assert.ok(tg.some((t) => /載入頻道失敗/.test(t) && /阿嬤房/.test(t)));
     assert.ok(!tg.some((t) => /tv-b/.test(t)), "未監控的盒子不通知");
     T += 5 * 60000; r = await runMonitorTick(env, T);
@@ -633,7 +641,8 @@ await test("監控：重點盒子離線 / 回來、載入失敗每小時一則�
     assert.match(st.log[0].text, /tv-b/);
     const a = await call(env, "/admin/partial?name=alerts");
     assert.match(a.text, /靜音時段未發/);
-    assert.match(a.text, /重點監控的盒子/);
+    assert.match(a.text, /重點監控的電視離線超過 60 分鐘：客廳、tv-b/);
+    assert.match(a.text, /電視離線：客廳/, "紀錄要看得出是哪一台");
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -885,9 +894,9 @@ function statusMock(tg, byHost, realFetch) {
   };
 }
 
-await test("/api/health 回報 build 2.6.0", async () => {
+await test("/api/health 回報 build 3.0.0", async () => {
   const h = (await call(makeEnv(), "/api/health")).json;
-  assert.equal(h.build, "2.6.0");
+  assert.equal(h.build, "3.0.0");
 });
 
 await test("2.3：備援直播源 — 驗證、儲存、下發條件、舊表單不清掉、操作紀錄與歷史遮罩 token、直播源分頁兩顆測試鈕", async () => {
@@ -936,7 +945,8 @@ await test("2.3：備援直播源 — 驗證、儲存、下發條件、舊表單
   assert.ok(!s.text.includes("BACKUPTOKEN99"));
   const src = await call(env, "/admin/partial?name=source");
   assert.match(src.text, /id="backupSubscriptionUrl"/);
-  assert.match(src.text, /testSource\('backup'\)/);
+  assert.match(src.text, /data-act="test" data-which="main"/);
+  assert.match(src.text, /data-act="test" data-which="backup"/);
   assert.match(src.text, /id="testResultBackup"/);
   assert.match(src.text, /同名頻道合併多線路/);
 });
@@ -1002,7 +1012,7 @@ await test("2.3：監控兩條線路 — 主壞備好較不緊急、備援也壞
     assert.equal(r.events[0].kind, "src_down_bk");
     assert.match(tg[0], /主線路異常/);
     assert.match(tg[0], /較不緊急/);
-    assert.match(tg[0], /盒子會自動改用備援線路/);
+    assert.match(tg[0], /電視會自動改用備援線路/);
     assert.match(tg[0], /VPN 重連，清快取重啟/);
     bk = { healthy: false, consecutive_failures: 3, reason: "auth", public_ip: "2.2.2.2" };
     T += 5 * 60000; await monitor.runMonitorTick(env, T);
@@ -1102,7 +1112,7 @@ await test("2.3：監控 — 主線路壞、沒設備援但家用備援在線 �
     assert.equal(tg.length, 1, JSON.stringify(tg));
     assert.equal(r.events[0].kind, "src_down_bk");
     assert.match(tg[0], /家用備援在線/);
-    assert.match(tg[0], /其他地點的盒子仍會受影響/);
+    assert.match(tg[0], /其他地點的電視仍會受影響/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1125,11 +1135,11 @@ await test("2.3：看門狗新處置代碼與原因白話；status.json 的 self
     "1.2.3.4:5050": () => ({ healthy: true, consecutive_failures: 0, public_ip: "1.1.1.1", checked_at_ms: Date.now() - 60000, last_action: "renew_nord_credentials", ...(withHeal ? { self_heal: { forced_reresolves: 3, session_resets: 2 } } : {}) }),
   }, realFetch);
   try {
-    let o = await call(env, "/admin/partial?name=overview");
+    let o = await call(env, "/admin/partial?name=source");
     assert.match(o.text, /代理自動修復 5 次/);
     assert.match(o.text, /Nord 憑證失效，已自動換新/);
     withHeal = false;
-    o = await call(env, "/admin/partial?name=overview");
+    o = await call(env, "/admin/partial?name=source");
     assert.ok(!o.text.includes("代理自動修復"), "沒有 self_heal 就不顯示");
   } finally {
     globalThis.fetch = realFetch;
@@ -1175,11 +1185,10 @@ await test("2.3：心跳 ln（目前線路）— 存進 dev:、切換才寫且�
     const p = await call(env, "/admin/partial?name=devices");
     assert.match(p.text, /備援線路中/);
     assert.match(p.text, /data-backup="1"/);
-    assert.match(p.text, /<span class="fv ok">主線路<\/span>/);
-    assert.match(p.text, /走備援線路（1）/);
+    assert.match(p.text, /<dt>線路<\/dt><dd>主線路<\/dd>/);
     const o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /class="ph bk"/);
-    assert.match(o.text, /1 台盒子還在走備援線路/);
+    assert.match(o.text, /<span class="tag warn"[^>]*>備援線路<\/span>/);
+    assert.match(o.text, /1 台電視還在走備援線路/);
     const t = await call(env, "/admin/test", { method: "POST", body: { subscriptionUrl: "http://bk.test/list.m3u" } });
     assert.equal(t.json.ok, true, t.text);
     assert.equal(t.json.channelCount, 1);
@@ -1461,7 +1470,7 @@ await test("2.3：家用備援金鑰 — 開卡片自動產生、只出現在管
     assert.equal((await homeReg(env, HP_BODY, { key: key1, ip: "85.0.0.1" })).status, 401, "舊金鑰立即失效");
     assert.equal((await homeReg(env, HP_BODY, { key: cfg.homeProxyKey, ip: "85.0.0.1" })).status, 200);
     p = await call(env, "/admin/partial?name=home");
-    assert.match(p.text, /badge good-b">在線/);
+    assert.match(p.text, /<span class="tag on">在線<\/span>/);
     assert.match(p.text, /192\.168\.31\.100:5050/);
     assert.match(p.text, /85\.0\.0\.1/);
     const s = await call(env, "/admin/partial?name=system");
@@ -1483,32 +1492,35 @@ await test("2.3：總覽 — 主 / 備援線路分開顯示與分級（主壞備
   }, realFetch);
   try {
     let o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /head-card yellow/);
+    assert.match(o.text, /data-level="yellow"/);
     assert.match(o.text, /主線路異常（4gtv 封鎖/);
-    assert.match(o.text, /盒子已自動改用備援線路/);
-    assert.match(o.text, /直播源伺服器（主線路） <b>異常<\/b>/);
-    assert.match(o.text, /備援線路 <b>正常<\/b>/);
-    assert.match(o.text, /備援訂閱網址/);
-    assert.ok(!o.text.includes("BACKUPTOKEN99"), "總覽只顯示遮罩後的備援網址");
+    assert.match(o.text, /電視已自動改用備援線路/);
+    assert.ok(!o.text.includes("BACKUPTOKEN99"), "總覽不出現備援網址的 token");
+    let l = await call(env, "/admin/partial?name=source");
+    assert.match(l.text, /主線路 <b>異常<\/b>/);
+    assert.match(l.text, /備援線路 <b>正常<\/b>/);
     bk = { healthy: false, consecutive_failures: 2, reason: "vpn", public_ip: "2.2.2.2" };
     o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /head-card red/);
+    assert.match(o.text, /data-level="red"/);
     assert.match(o.text, /主線路與備援線路都異常/);
     main = { healthy: true, consecutive_failures: 0, public_ip: "1.1.1.1" };
     bk = "throw";
     o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /head-card yellow/);
+    assert.match(o.text, /data-level="yellow"/);
     assert.match(o.text, /備援線路異常（連不上主機）/);
-    assert.match(o.text, /備援線路 <b>連不上<\/b>/);
+    l = await call(env, "/admin/partial?name=source");
+    assert.match(l.text, /備援線路 <b>連不上<\/b>/);
     const T = Date.now();
     const hp = { lanUrl: "http://192.168.31.100:5050", publicIp: "86.0.0.1", version: "2.3.0", channels: 118, healthy: true, lastSeen: new Date(T).toISOString(), via: "box", boxId: "tv-h" };
     await env.CONFIG_KV.put("homeproxy", JSON.stringify(hp));
-    o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /家用備援在線（118 台頻道/);
-    assert.match(o.text, /目前用手動備援、不下發/);
+    o = await call(env, "/admin/partial?name=home");
+    assert.match(o.text, /<span class="tag on">在線<\/span>/);
+    assert.match(o.text, /118 台/);
+    assert.match(o.text, /電視用手動那條，家用代理只顯示狀態/);
     await env.CONFIG_KV.put("homeproxy", JSON.stringify({ ...hp, lastSeen: new Date(T - 2 * 3600000).toISOString() }));
-    o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /家用備援離線（最後紀錄 2 小時前）/);
+    o = await call(env, "/admin/partial?name=home");
+    assert.match(o.text, /<span class="tag bad">離線<\/span>/);
+    assert.match(o.text, /<dt>最後回報<\/dt><dd>2 小時前/);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -1522,13 +1534,12 @@ await test("2.3：總覽 / 裝置 — 沒設備援、主線路壞：家用備援
     await env.CONFIG_KV.put("homeproxy", JSON.stringify({ lanUrl: "http://192.168.31.100:5050", publicIp: "87.0.0.1", version: "2.3.0", channels: 118, healthy: true, lastSeen: new Date().toISOString(), via: "box", boxId: "tv-h" }));
     await call(env, "/api/config?id=tv-h&m=Box&v=1.0.0.30&ln=1", { ip: "87.0.0.1" });
     let o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /head-card yellow/);
-    assert.match(o.text, /同一個家的盒子有家用備援撐著/);
-    assert.match(o.text, /家用備援在線（118 台頻道，同一個家 1 台盒子線上）/);
-    assert.match(o.text, /1 台走備援線路/);
+    assert.match(o.text, /data-level="yellow"/);
+    assert.match(o.text, /同一個家的電視有家用備援撐著/);
+    assert.match(o.text, /1 台走備援線路，畫面沒有斷/);
     await call(env, "/api/config?id=tv-away&m=Box&v=1.0.0.30", { ip: "87.0.0.9" });
     o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /head-card red/);
+    assert.match(o.text, /data-level="red"/);
     assert.match(o.text, /家用備援只顧得到同一個家的 1 台，其他 1 台受影響/);
     const d = await call(env, "/admin/partial?name=devices");
     assert.match(d.text, /備援線路（家用代理）/);
@@ -1704,7 +1715,7 @@ await test("2.4：監控 — 看門狗自報正常但雲端實測連續 2 次播
     assert.match(tg[0], /看門狗自報正常/);
     // 總覽也要講真話：紅燈＋雲端實測原因
     const o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /head-card red/);
+    assert.match(o.text, /data-level="red"/);
     assert.match(o.text, /雲端實測播不出來/);
     seg = 200;
     T += 5 * 60000; r = await runMonitorTick(env, T);
@@ -1726,8 +1737,8 @@ await test("2.4：監控 — 沒有看門狗的源（status.json 404）靠雲端
   try {
     let r = await runMonitorTick(env, T);
     assert.equal(r.state, "ok", "第三方源：實測播得出來就是正常");
-    let o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /雲端實測：民視第一台 播放正常/);
+    let o = await call(env, "/admin/partial?name=source");
+    assert.match(o.text, /雲端實測（[^）]+）：民視第一台 播放正常/);
     status = { healthy: true, consecutive_failures: 0, checked_at_ms: T - 3 * 3600000 };
     T += 5 * 60000; r = await runMonitorTick(env, T);
     assert.equal(r.state, "ok");
@@ -1773,12 +1784,11 @@ await test("2.5：心跳流暢度（rb / rs / zt / bf / bw）— 存進 dev:、�
   assert.equal(dev.bf, 16);
   assert.equal(dev.bw, 44000);
   let o = await call(env, "/admin/partial?name=overview");
-  assert.match(o.text, /播放品質/);
   assert.match(o.text, /都很順/);
-  assert.match(o.text, /換台速度/);
-  assert.match(o.text, /0\.9 秒/);
-  assert.match(o.text, /class="ph ok"[^>]*>順</);
+  assert.match(o.text, /換台速度<\/small><b>0\.9<i>秒/);
+  assert.match(o.text, /data-s="on" data-lv="ok"/);
   assert.ok(!o.text.includes("播放卡頓"));
+  assert.ok(!/class="tgs"/.test(o.text), "順的時候電視上不掛任何標籤");
   // 偶爾卡一次：照節流，不立刻寫
   let w = env.CONFIG_KV.writes;
   await call(env, "/api/config?id=tv-1&v=1.0.0.29&ln=0&rb=1&rs=800");
@@ -1795,13 +1805,12 @@ await test("2.5：心跳流暢度（rb / rs / zt / bf / bw）— 存進 dev:、�
   assert.match(p.text, /下載 1\.8 Mbps/);
   assert.match(p.text, /緩衝 2 秒/);
   assert.match(p.text, /data-stall="1"/);
-  assert.match(p.text, /播放卡頓（1）/);
-  assert.match(p.text, /danger-b"[^>]*>常卡</);
+  assert.match(p.text, /<span class="tag bad">常卡<\/span>/);
   o = await call(env, "/admin/partial?name=overview");
   assert.match(o.text, /1 台常卡/);
-  assert.match(o.text, /1 台盒子播放卡頓/);
-  assert.match(o.text, /head-card (yellow|red)/);
-  assert.match(o.text, /class="ph bad"[^>]*>常卡 4 次</);
+  assert.match(o.text, /1 台電視播放卡頓/);
+  assert.match(o.text, /data-level="(yellow|red)"/);
+  assert.match(o.text, /class="tag bad"[^>]*>常卡 4 次</);
   // 恢復：立刻寫
   w = env.CONFIG_KV.writes;
   await call(env, "/api/config?id=tv-1&v=1.0.0.29&ln=0&rb=0");
@@ -1855,14 +1864,14 @@ await test("2.5：監控 — 盒子連續兩輪常卡才發 Telegram、每台每
     assert.equal(r.events.filter((e) => e.kind === "dev_stall").length, 0, "第一輪先不吵");
     r = await runMonitorTick(env, t0 + 5 * 60000);
     assert.equal(r.events.filter((e) => e.kind === "dev_stall").length, 1);
-    assert.match(tg[0], /盒子播放卡頓/);
+    assert.match(tg[0], /電視播放卡頓/);
     assert.match(tg[0], /近 10 分鐘卡 5 次、共停 23 秒/);
     assert.match(tg[0], /正在看 民視/);
     assert.match(tg[0], /下載速度只有 3\.2 Mbps/);
     r = await runMonitorTick(env, t0 + 10 * 60000);
     assert.equal(r.events.length, 0, "一小時內不重複");
     const page = await call(env, "/admin/partial?name=alerts");
-    assert.match(page.text, /盒子播放卡頓/);
+    assert.match(page.text, /電視播放卡頓：tv-1/);
     assert.match(page.text, /name="alertStall"/);
 
     // 兩台同時卡 → 提示多半是直播源或線路
@@ -1875,10 +1884,10 @@ await test("2.5：監控 — 盒子連續兩輪常卡才發 Telegram、每台每
     await runMonitorTick(env, t1 + 1000);
     r = await runMonitorTick(env, t1 + 5 * 60000);
     assert.equal(r.events.filter((e) => e.kind === "dev_stall").length, 2);
-    assert.ok(tg.every((t) => /同時還有 1 台盒子也在卡/.test(t)), tg.join("\n---\n"));
+    assert.ok(tg.every((t) => /同時還有 1 台電視也在卡/.test(t)), tg.join("\n---\n"));
     const o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /2 台盒子同時播放卡頓/);
-    assert.match(o.text, /head-card red/);
+    assert.match(o.text, /2 台電視同時播放卡頓/);
+    assert.match(o.text, /data-level="red"/);
 
     // 關掉就不通知
     tg = [];
@@ -1895,7 +1904,7 @@ await test("2.5：監控 — 盒子連續兩輪常卡才發 Telegram、每台每
   }
 });
 
-await test("2.5：看門狗 v5 — 總覽「播放品質」（24 小時順暢、開播實測、影片線路、暫停播出）、新處置代碼、直連失效亮黃燈", async () => {
+await test("2.5：看門狗 v5 — 總覽播放品質（24 小時順暢、開播實測、影片線路、暫停播出）、新處置代碼、直連失效亮黃燈", async () => {
   const env = makeEnv({ config: { version: 1, subscriptionUrl: MAIN } });
   const realFetch = globalThis.fetch;
   const status = {
@@ -1909,29 +1918,29 @@ await test("2.5：看門狗 v5 — 總覽「播放品質」（24 小時順暢、
   globalThis.fetch = tgMock([], () => status, realFetch);
   try {
     let o = await call(env, "/admin/partial?name=overview");
-    assert.match(o.text, /播放品質/);
-    assert.match(o.text, /99\.5%/);
+    assert.match(o.text, /99\.5<i>%/);
     assert.match(o.text, /看了 6 小時 40 分，2 分鐘有狀況/);
-    assert.match(o.text, /開播實測/);
-    assert.match(o.text, /1\.5 秒/);
+    assert.match(o.text, /開播實測<\/small><b>1\.5<i>秒/);
     assert.match(o.text, /直連 CDN/);
-    assert.match(o.text, /暫停播出 2 台：好消息、八大綜藝台/);
+    assert.match(o.text, /2 台暫停播出：好消息、八大綜藝台/);
     assert.match(o.text, /代理 2\.4\.0/);
-    assert.match(o.text, /正在播 民視第一台/);
-    assert.match(o.text, /VPN 重連，已更新播放網址（不中斷播放）/);
-    assert.match(o.text, /head-card green/);
+    assert.match(o.text, /data-level="green"/);
+    assert.match(o.text, /<h1>一切正常<\/h1>/);
+    const l = await call(env, "/admin/partial?name=source");
+    assert.match(l.text, /正在播 民視第一台/);
+    assert.match(l.text, /VPN 重連，已更新播放網址（不中斷播放）/);
     // 直連 CDN 失效 → 黃燈 + 改由主機代抓
     status.relay = { delivery: "auto", direct_ok: false, direct_error: "HTTP 403", streams: 0, watching: [] };
     o = await call(env, "/admin/partial?name=overview");
     assert.match(o.text, /切片直連 CDN 失效/);
     assert.match(o.text, /主機代抓/);
-    assert.match(o.text, /head-card yellow/);
+    assert.match(o.text, /data-level="yellow"/);
     // 舊版代理（沒有 quality / relay）又沒有盒子回報 → 不顯示這一塊
     delete status.quality;
     delete status.relay;
     delete status.probe_ms;
     o = await call(env, "/admin/partial?name=overview");
-    assert.ok(!o.text.includes("播放品質"));
+    assert.ok(!o.text.includes('class="qs"'));
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -2110,7 +2119,9 @@ await test("2.6：監控 — 保留最新片降級紀錄，且恢復時立即更
     assert.equal(degraded.segmentOffset, 1);
     assert.equal(degraded.latestSegmentError, "HTTP 404");
     const overview = await call(env, "/admin/partial?name=overview");
-    assert.match(overview.text, /最新切片失效（HTTP 404），往回 1 片可讀取/);
+    assert.match(overview.text, /最新切片失效，雲端僅能讀取較舊的切片/);
+    const lane = await call(env, "/admin/partial?name=source");
+    assert.match(lane.text, /最新切片失效（HTTP 404），往回 1 片可讀取/);
     latestAvailable = true;
     await runMonitorTick(env, now + 10 * 60000);
     assert.equal((await readProbe()).segmentOffset, 0);
@@ -2118,23 +2129,6 @@ await test("2.6：監控 — 保留最新片降級紀錄，且恢復時立即更
   } finally {
     globalThis.fetch = realFetch;
   }
-});
-
-await test("2.6：頻道依卡頓排序、忽略過期與封鎖裝置、跳脫台名", async () => {
-  const { channelPulse } = await import("../src/signal.js");
-  const now = Date.now();
-  const fresh = { lastSeen: new Date(now).toISOString(), rbAt: new Date(now).toISOString(), rb: 0, rs: 0 };
-  const html = channelPulse([
-    { ...fresh, now: "副台" },
-    { ...fresh, now: "民視", rb: 5, rs: 6000 },
-    { ...fresh, now: "民視", rb: 80, rs: 12000, rbAt: new Date(now - 3600000).toISOString() },
-    { ...fresh, now: "封鎖台", blocked: true },
-    { ...fresh, now: "<script>" },
-  ], now);
-  assert.ok(html.indexOf("民視") < html.indexOf("副台"));
-  assert.ok(!html.includes("<script>") && !html.includes("封鎖台"));
-  assert.match(html, /卡 5 次 · 6.0 秒/);
-  assert.match(html, /1\/2 台回報/);
 });
 
 await test("2.6：顯示全部暫停台、清單失敗與過期取樣，不洩露原始錯誤", async () => {
@@ -2151,8 +2145,437 @@ await test("2.6：顯示全部暫停台、清單失敗與過期取樣，不洩�
   assert.doesNotMatch(html, /內部訊息|都很順/);
 });
 
+/* ================================================================
+ *  3.0：登入頁、看圖選台、節目表、定時提醒、作息、報平安、協助模式
+ * ================================================================ */
+
+const cookieOf = (r) => /weitv_s=([^;]*)/.exec(r.headers.get("set-cookie") || "") || [];
+
+await test("3.0：登入頁 — 密碼對發 30 天 cookie（HttpOnly／Secure／Lax）、之後免帳密；竄改、過期、改密碼都失效；登出清掉", async () => {
+  const env = makeEnv();
+  const page = await call(env, "/admin", { auth: false });
+  assert.equal(page.status, 401);
+  assert.equal(page.headers.get("www-authenticate"), null, "不跳瀏覽器帳密框");
+  assert.match(page.text, /action="\/admin\/login"/);
+  const login = (password, init) => call(env, "/admin/login", { method: "POST", auth: false, body: { password }, ...(init || {}) });
+  let r = await login("nope");
+  assert.equal(r.status, 401);
+  assert.equal(r.json.ok, false);
+  assert.equal(r.headers.get("set-cookie"), null);
+  r = await login(PASS);
+  assert.equal(r.json.ok, true);
+  const raw = r.headers.get("set-cookie");
+  for (const w of ["HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=2592000"]) assert.ok(raw.includes(w), "cookie 少了 " + w);
+  assert.ok(!raw.includes(PASS));
+  const token = cookieOf(r)[1];
+  const withCookie = (v, path, init) => call(env, path || "/admin", { auth: false, ...(init || {}), headers: { Cookie: "a=1; weitv_s=" + v, ...((init && init.headers) || {}) } });
+  assert.equal((await withCookie(token)).status, 200);
+  assert.equal((await withCookie(token, "/admin/save", { method: "POST", body: { _fields: "contact", contactText: "x" } })).json.ok, true, "cookie 也能存檔");
+  const [exp, rnd, sig] = token.split(".");
+  assert.equal((await withCookie(`${Number(exp) + 1000}.${rnd}.${sig}`)).status, 401, "改到期時間 → 簽章不符");
+  assert.equal((await withCookie(`${exp}.${rnd}.${sig.slice(0, -2)}AA`)).status, 401);
+  const { checkSession, issueSession } = await import("../src/session.js");
+  const reqOf = (v) => new Request(ORIGIN + "/admin", { headers: { Cookie: "weitv_s=" + v } });
+  assert.deepEqual(await checkSession(reqOf(token), PASS, Date.now() + 31 * 86400000), { ok: false, renew: false }, "30 天後過期");
+  assert.deepEqual(await checkSession(reqOf(token), "new-pass"), { ok: false, renew: false }, "改密碼 = 全部登出");
+  assert.equal((await checkSession(reqOf(token), PASS, Date.now() + 15 * 86400000)).renew, true, "過半順便換新");
+  assert.match(await issueSession(new Request("http://localhost/admin"), PASS), /SameSite=Lax$/, "本機 http 不帶 Secure");
+  // 沒有 JS：一般表單 → 303 回管理頁
+  r = await login(PASS, { json: false });
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get("location"), "/admin");
+  assert.ok(cookieOf(r)[1]);
+  r = await call(env, "/admin/logout", { method: "POST", auth: false, json: false });
+  assert.equal(r.status, 303);
+  assert.match(r.headers.get("set-cookie"), /weitv_s=;.*Max-Age=0/);
+});
+
+await test("3.0：登入防護 — 跨站登入被拒；登入頁與 Basic 共用錯誤次數；?basic=1 走瀏覽器帳密框再換成 cookie", async () => {
+  const env = makeEnv();
+  let r = await call(env, "/admin/login", { method: "POST", auth: false, body: { password: PASS }, headers: { Origin: "https://evil.example" } });
+  assert.equal(r.status, 403);
+  assert.equal((await call(env, "/admin/logout", { method: "POST", auth: false, headers: { "Sec-Fetch-Site": "cross-site" } })).status, 403);
+  for (let i = 0; i < 20; i++) await call(env, "/admin/login", { method: "POST", auth: false, body: { password: "x" + i }, ip: "9.9.9.9" });
+  r = await call(env, "/admin/login", { method: "POST", auth: false, body: { password: "again" }, ip: "9.9.9.9" });
+  assert.equal(r.status, 429);
+  assert.equal(r.headers.get("retry-after"), "600");
+  r = await call(env, "/admin", { auth: false, ip: "9.9.9.9", headers: { Authorization: "Basic " + Buffer.from("a:bad").toString("base64") } });
+  assert.equal(r.status, 429, "同一個計數");
+  r = await call(env, "/admin?basic=1", { auth: false });
+  assert.equal(r.status, 401);
+  assert.match(r.headers.get("www-authenticate"), /^Basic /);
+  r = await call(env, "/admin?basic=1");
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.get("location"), "/admin");
+  assert.ok(cookieOf(r)[1]);
+  // 密碼有中文也比得對（瀏覽器用 UTF-8 送）
+  const zh = { CONFIG_KV: new MockKV(), ADMIN_PASSWORD: "密碼abc", STREAM_PROBE: "off" };
+  assert.equal((await call(zh, "/admin", { auth: false, headers: { Authorization: "Basic " + Buffer.from("admin:密碼abc", "utf8").toString("base64") } })).status, 200);
+});
+
+await test("3.0：頁面沒有行內程式、CSP 擋行內 script；引用的靜態檔都存在；首頁有分享圖", async () => {
+  const { existsSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: MAIN, notice: "</script><img src=x onerror=alert(1)>" }, "dev:tv-1": { id: "tv-1", nick: '"><script>alert(1)</script>', lastSeen: new Date().toISOString(), now: "民視" } });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = statusMock([], {}, realFetch);
+  try {
+    for (const [path, auth] of [["/admin", true], ["/admin", false], ["/", false]]) {
+      const r = await call(env, path, { auth });
+      const csp = r.headers.get("content-security-policy") || "";
+      const script = /script-src ([^;]*)/.exec(csp);
+      assert.ok(script && !script[1].includes("unsafe-inline"), path + " 的 CSP：" + csp);
+      assert.ok(!/\son[a-z]+\s*=\s*["']/i.test(r.text.replace(/&quot;|&#39;/g, "").replace(/<script type="application\/json"[\s\S]*?<\/script>/, "")), path + " 有行內事件");
+      for (const m of r.text.matchAll(/<script(?![^>]*\bsrc=)([^>]*)>/g)) assert.match(m[1], /application\/json/, path + " 有行內程式");
+      assert.ok(!r.text.includes("<script>alert(1)"), "暱稱要跳脫");
+      for (const m of r.text.matchAll(/(?:src|href)="(\/ui\/[^"?]+)/g)) assert.ok(existsSync(fileURLToPath(new URL("../public" + m[1], import.meta.url))), "檔案不存在：" + m[1]);
+    }
+    const home = await call(env, "/");
+    assert.match(home.text, /property="og:image" content="https:\/\/weitv\.test\/ui\/og\.png/);
+    assert.match(home.text, /property="og:image:width" content="1200"/);
+    assert.ok(!home.text.includes("民視"), "首頁不透露任何電視或頻道");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("3.0：局部刷新一次拿好幾塊只列舉一次；未知區塊 404；電視多才出現篩選；提示不講內部編號、操作紀錄照樣留", async () => {
+  const seed = { config: { version: 1, subscriptionUrl: "http://src/list.m3u" } };
+  for (let i = 1; i <= 8; i++) seed["dev:tv-" + i] = { id: "tv-" + i, nick: "電視" + i, group: i < 3 ? "老家" : "", v: "1.0.0.30", now: "民視", lastSeen: new Date(Date.now() - (i > 5 ? 5 * 3600000 : 1000)).toISOString(), ln: i === 1 ? 1 : 0, rb: i === 2 ? 4 : 0, rs: i === 2 ? 12000 : 0, rbAt: new Date().toISOString() };
+  const env = makeEnv(seed);
+  const lists = env.CONFIG_KV.lists;
+  const r = await call(env, "/admin/partial?json=1&name=overview,devices,alerts", { headers: { "X-Requested-With": "fetch" } });
+  assert.equal(r.json.ok, true);
+  assert.deepEqual(Object.keys(r.json.parts), ["overview", "devices", "alerts"]);
+  assert.equal(env.CONFIG_KV.lists - lists, 1, "三塊共用一次裝置清單");
+  assert.equal((await call(env, "/admin/partial?name=overview,nope")).status, 404);
+  assert.equal((await call(env, "/admin/partial?name=page")).status, 404);
+  const d = r.json.parts.devices;
+  assert.match(d, /id="devSearch"/);
+  assert.match(d, /走備援線路（1）/);
+  assert.match(d, /播放卡頓（1）/);
+  assert.match(d, /關著（3）/);
+  assert.match(d, /<h4 class="place">老家<\/h4>/);
+  assert.match(d, /<h4 class="place">其他<\/h4>/);
+  const m = await call(env, "/admin/device", { method: "POST", body: { id: "tv-1", action: "message", value: "吃飯了" } });
+  assert.match(m.json.message, /「電視1」/);
+  assert.ok(!/tv-1/.test(m.json.message));
+  assert.match((await env.CONFIG_KV.get("audit", { type: "json" }))[0].what, /電視1（tv-1）/);
+});
+
+const V2 = (shot) => `#EXTM3U x-tvg-url="http://1.2.3.4:5050/epg.xml"
+#EXT-X-WEITV-PAUSED:7,好消息
+#EXTINF:-1 tvg-id="4gtv-4gtv003" tvg-chno="1" tvg-name="民視第一台" tvg-logo="http://img/l.png" tvg-shot="${shot}" tvg-art="https://img.test/a.png" group-title="綜合",民視第一台
+http://1.2.3.4:5050/?id=4gtv-4gtv003
+#EXTINF:-1 tvg-id="other-9" tvg-chno="72" tvg-shot="http://plain.test/x.jpg" group-title="新聞財經",TVBS新聞
+http://1.2.3.4:5050/?id=4gtv-4gtv009
+#EXTINF:-1 group-title="運動健康生活",沒有台號的台
+http://1.2.3.4:5050/?id=x
+`;
+
+await test("3.0：頻道目錄 — 台號、分類色、畫面網址（只收 https）；監控順手更新、內容沒變不寫 KV；換直播源會重抓", async () => {
+  const { parseCatalog, barOf, shortGroup } = await import("../src/catalog.js");
+  const list = parseCatalog(V2("https://img.test/1.jpg"));
+  assert.deepEqual(list.map((c) => [c.no, c.name, c.g, c.c]), [[1, "民視第一台", "綜合", 0], [72, "TVBS新聞", "新聞財經", 1], [3, "沒有台號的台", "運動", 3]]);
+  assert.equal(list[0].shot, "https://img.test/1.jpg");
+  assert.equal(list[0].art, "https://img.test/a.png");
+  assert.equal(list[1].shot, "", "http 圖片不收（管理頁是 https，會被瀏覽器擋）");
+  assert.equal(parseCatalog('#EXTINF:-1 tvg-id="litv-ftv07" tvg-chno="4",民視旅遊台\nhttp://x/1')[0].shot, "https://4gtvimg2.4gtv.tv/4gtv-Image/Production/Channel/Live/litv-ftv07.jpg", "舊版清單沒帶畫面網址時照編號推");
+  assert.equal(parseCatalog("not a playlist").length, 0);
+  assert.equal(barOf("戲劇、電影與紀錄片"), 5);
+  assert.equal(barOf("兒童與青少年"), 6);
+  assert.equal(barOf(""), 0);
+  assert.equal(shortGroup("戲劇、電影與紀錄片"), "戲劇電影");
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: MAIN } });
+  const realFetch = globalThis.fetch;
+  let shot = "https://img.test/1.jpg";
+  let hits = 0;
+  globalThis.fetch = async (url) => {
+    if (unIp(url).includes("/channel?type=m3u")) { hits++; return new Response(V2(shot)); }
+    return new Response("nf", { status: 404 });
+  };
+  try {
+    let r = await call(env, "/admin/channels");
+    assert.equal(r.json.list.length, 3);
+    assert.equal(hits, 1);
+    const w = env.CONFIG_KV.writes;
+    r = await call(env, "/admin/channels");
+    assert.equal(hits, 1, "目錄在就不重抓");
+    await call(env, "/admin/channels?fresh=1");
+    assert.equal(hits, 2);
+    assert.equal(env.CONFIG_KV.writes, w, "內容一樣不寫");
+    const boot = JSON.parse(/<script type="application\/json" id="boot">([\s\S]*?)<\/script>/.exec((await call(env, "/admin")).text)[1]);
+    assert.equal(boot.channels.length, 3, "整頁直接帶頻道目錄");
+    assert.ok(!JSON.stringify(boot).includes("MAINTOKEN"), "不帶直播源網址或 token");
+    await call(env, "/admin/save", { method: "POST", body: { _fields: "source", subscriptionUrl: MAIN + "9" } });
+    await call(env, "/admin/channels");
+    assert.equal(hits, 3, "換了直播源就重抓");
+    assert.equal((await call(env, "/admin/channels", { auth: false, headers: { "X-Requested-With": "fetch" } })).status, 401);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("3.0：節目表 — 帶 token 向直播源主機要、原樣轉交；沒有這個檔或不是 JSON 就回空的；沒登入拿不到", async () => {
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: MAIN } });
+  const realFetch = globalThis.fetch;
+  let mode = "ok";
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    seen.push(unIp(url));
+    if (mode === "ok") return new Response(JSON.stringify({ v: 1, base: 29000000, ch: { a: [[0, 30, "新聞"]] } }), { headers: { "Content-Type": "application/json" } });
+    if (mode === "html") return new Response("<html>", { headers: { "Content-Type": "text/html" } });
+    if (mode === "throw") throw new Error("boom");
+    return new Response("nf", { status: 404 });
+  };
+  try {
+    let r = await call(env, "/admin/guide");
+    assert.equal(r.json.ch.a[0][2], "新聞");
+    assert.equal(seen[0], "http://1.2.3.4:5050/guide.json?token=MAINTOKEN0001");
+    for (mode of ["404", "html", "throw"]) {
+      r = await call(env, "/admin/guide");
+      assert.equal(r.status, 200, mode);
+      assert.deepEqual(r.json.ch, {}, mode);
+    }
+    assert.equal((await call(env, "/admin/guide", { auth: false, headers: { "X-Requested-With": "fetch" } })).status, 401);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("3.0：/api/config 新欄位 — 音量拉平預設開（舊設定也是）、心跳秒數平常 0；沒帶編號、封鎖、未授權都拿不到提醒", async () => {
+  const rem = [{ id: "r00aa11", text: "吃藥", hm: "8:00", days: "1234567", to: [], on: true }];
+  const env = makeEnv({ config: { version: 7, subscriptionUrl: "http://x/y", reminders: rem } });
+  let c = (await call(env, "/api/config?id=tv-1")).json;
+  assert.equal(c.autoVolume, true);
+  assert.equal(c.beatSec, 0);
+  assert.deepEqual(c.reminders, [{ id: "r00aa11", text: "吃藥", hm: "08:00", days: "1234567" }]);
+  assert.deepEqual((await call(env, "/api/config")).json.reminders, []);
+  await call(env, "/admin/device", { method: "POST", body: { id: "tv-1", action: "block" } });
+  assert.deepEqual((await call(env, "/api/config?id=tv-1")).json.reminders, []);
+  await call(env, "/admin/save", { method: "POST", body: { _fields: "system", pollIntervalMinutes: "180", fontScale: "auto" } });
+  c = (await call(env, "/api/config?id=tv-2", { ip: "1.2.3.9" })).json;
+  assert.equal(c.autoVolume, false, "系統設定沒勾 = 關");
+  await call(env, "/admin/save", { method: "POST", body: { _fields: "auth", requireActivation: "on", codeDigits: "8" } });
+  assert.deepEqual((await call(env, "/api/config?id=tv-2", { ip: "1.2.3.9" })).json.reminders, []);
+});
+
+await test("3.0：定時提醒 — 加／暫停／刪、指定哪幾台、輸入檢查；不升版本不進歷史；存設定、匯入、還原都不會把提醒弄丟", async () => {
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x" }, "dev:tv-1": { id: "tv-1", nick: "客廳", lastSeen: new Date().toISOString() }, "dev:tv-2": { id: "tv-2", lastSeen: new Date().toISOString() } });
+  const post = (b) => {
+    const fd = new FormData();
+    for (const [k, v] of Object.entries(b)) for (const x of [].concat(v)) fd.append(k, x);
+    return call(env, "/admin/reminders", { method: "POST", body: fd });
+  };
+  assert.equal((await post({ action: "add", hm: "08:00", day: ["1"] })).json.ok, false, "沒寫內容");
+  assert.equal((await post({ action: "add", text: "吃藥", hm: "25:00", day: ["1"] })).json.ok, false);
+  assert.equal((await post({ action: "add", text: "吃藥", hm: "08:00" })).json.ok, false, "一天都沒選");
+  let r = await post({ action: "add", text: "  吃血壓藥\n<b> ", hm: "08:00", day: ["1", "3", "5"], to: ["tv-1"], nag: "on" });
+  assert.equal(r.json.ok, true, r.text);
+  r = await post({ action: "add", text: "倒垃圾", hm: "18:40", day: ["1", "2", "3", "4", "5", "6", "7"] });
+  let cfg = await env.CONFIG_KV.get("config", { type: "json" });
+  assert.equal(cfg.version, 1, "不升版本");
+  assert.equal(await env.CONFIG_KV.get("cfghist"), null, "不進設定歷史");
+  assert.equal(cfg.reminders.length, 2);
+  assert.deepEqual([cfg.reminders[0].text, cfg.reminders[0].days, cfg.reminders[0].to, cfg.reminders[0].nag], ["吃血壓藥 <b>", "135", ["tv-1"], true]);
+  let a = (await call(env, "/api/config?id=tv-1")).json.reminders;
+  let b = (await call(env, "/api/config?id=tv-2")).json.reminders;
+  assert.deepEqual([a.length, b.length], [2, 1]);
+  assert.ok(!JSON.stringify(a).includes("tv-1") && !("nag" in a[0]), "不把管理端欄位給盒子");
+  const n = await call(env, "/admin/partial?name=notice");
+  assert.match(n.text, /吃血壓藥 &lt;b&gt;/);
+  assert.match(n.text, /週一、三、五・客廳/);
+  assert.match(n.text, /每天・全部電視/);
+  await post({ action: "toggle", id: cfg.reminders[0].id });
+  a = (await call(env, "/api/config?id=tv-1")).json.reminders;
+  assert.equal(a.length, 1, "暫停就不下發");
+  await call(env, "/admin/save", { method: "POST", body: { _fields: "contact", contactText: "hi" } });
+  cfg = await env.CONFIG_KV.get("config", { type: "json" });
+  assert.equal(cfg.reminders.length, 2, "存別的設定不影響提醒");
+  await post({ action: "delete", id: cfg.reminders[1].id });
+  r = await call(env, "/admin/system", { method: "POST", body: { action: "restore_config", idx: "0" } });
+  assert.equal(r.json.ok, true);
+  cfg = await env.CONFIG_KV.get("config", { type: "json" });
+  assert.equal(cfg.reminders.length, 1, "還原設定不會讓刪掉的提醒復活、也不會弄丟現有的");
+  assert.equal((await post({ action: "delete", id: "r0000000" })).json.ok, false);
+  for (let i = 0; i < 40; i++) await post({ action: "add", text: "x" + i, hm: "10:00", day: "1" });
+  cfg = await env.CONFIG_KV.get("config", { type: "json" });
+  assert.equal(cfg.reminders.length, 30, "上限 30 則");
+});
+
+await test("3.0：提醒回報（rem）— 顯示、按了知道了、只留近兩天；格式不對不理；沒按 30 分鐘通知一次、按了不通知", async () => {
+  const care = await import("../src/care.js");
+  const T = Date.parse("2026-12-21T00:00:00Z");   // 台灣週一 08:00
+  const r = { id: "r00aa11", text: "吃藥", hm: "08:00", days: "1", to: [], on: true, nag: true };
+  const dev = { rem: { r99999999: { d: "20261210", s: "08:00" } } };
+  assert.equal(care.reminderStatus(r, dev, T - 86400000).state, "off", "前一天是週日，不排");
+  assert.equal(care.reminderStatus(r, dev, T - 60000).state, "wait");
+  assert.equal(care.noteReminder(dev, "r00aa11:s:0800", T), true);
+  assert.equal(care.noteReminder(dev, "r00aa11:s:0800", T), false, "重複回報不算變化");
+  assert.ok(!("r99999999" in dev.rem), "很久以前的清掉");
+  assert.deepEqual(care.reminderStatus(r, dev, T + 60000), { state: "shown", at: "08:00" });
+  care.noteReminder(dev, "r00aa11:o:0803", T + 180000);
+  assert.deepEqual(care.reminderStatus(r, dev, T + 180000), { state: "ok", at: "08:03" });
+  for (const bad of ["", "x", "r00aa11:z:0800", "r00aa11:s:8:00", "../:s:0800"]) assert.equal(care.noteReminder({}, bad, T), false, bad);
+  assert.equal(care.reminderStatus({ ...r, days: "1" }, {}, T + 3600000).state, "miss");
+  assert.equal(care.daysText("1234567"), "每天");
+  assert.equal(care.daysText("12345"), "週一到週五");
+  // 心跳帶 rem → 立刻寫進盒子紀錄
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x", alertsEnabled: true, tgBotToken: TOK, tgChatId: "1", reminders: [r, { ...r, id: "r00bb22", text: "量血壓 & <心跳>" }] } });
+  await call(env, "/api/config?id=tv-1&m=Box");
+  const w = env.CONFIG_KV.writes;
+  await call(env, "/api/config?id=tv-1&m=Box&rem=r00aa11:o:0801");
+  assert.equal(env.CONFIG_KV.writes, w + 1);
+  assert.equal((await env.CONFIG_KV.get("dev:tv-1", { type: "json" })).rem.r00aa11.o, "08:01");
+  // 監控：兩則提醒，一則按了、一則顯示了沒按
+  const realFetch = globalThis.fetch;
+  const tg = [];
+  globalThis.fetch = tgMock(tg, null, realFetch);
+  const { runMonitorTick } = await import("../src/monitor.js");
+  try {
+    await env.CONFIG_KV.put("dev:tv-1", JSON.stringify({ id: "tv-1", nick: "阿嬤房", group: "老家", lastSeen: new Date(T).toISOString(), rem: { r00aa11: { d: "20261221", s: "08:00", o: "08:02" }, r00bb22: { d: "20261221", s: "08:00" } } }));
+    await runMonitorTick(env, T + 20 * 60000);
+    assert.equal(tg.length, 0, "還沒 30 分鐘");
+    await runMonitorTick(env, T + 31 * 60000);
+    assert.equal(tg.length, 1, tg.join("\n"));
+    assert.match(tg[0], /阿嬤房（老家）/);
+    assert.match(tg[0], /量血壓 &amp; &lt;心跳>/, "HTML 模式要跳脫，不然 Telegram 會整則退件");
+    await runMonitorTick(env, T + 36 * 60000);
+    assert.equal(tg.length, 1, "同一則一天只通知一次");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("3.0：作息 — 今天幾點開、看多久、哪幾個小時；凌晨 4 點換日；關機的空檔不算；不多花 KV 寫入", async () => {
+  const care = await import("../src/care.js");
+  const at = (s) => Date.parse(s + "+08:00");
+  const dev = {};
+  care.noteDay(dev, at("2026-12-20T07:12:00"), 0);
+  care.noteDay(dev, at("2026-12-20T07:22:00"), 600000);
+  care.noteDay(dev, at("2026-12-20T21:05:00"), at("2026-12-20T21:05:00") - at("2026-12-20T07:22:00"));
+  care.noteDay(dev, at("2026-12-21T01:30:00"), 5 * 60000);   // 半夜還在看：算前一天
+  assert.equal(dev.days.length, 1);
+  assert.deepEqual(dev.days[0].slice(0, 3), ["20261220", "07:12", 15]);
+  assert.equal(dev.days[0][3], ((1 << 7) | (1 << 21) | (1 << 1)) >>> 0);
+  care.noteDay(dev, at("2026-12-21T04:01:00"), 60000);
+  assert.equal(dev.days.length, 2, "凌晨 4 點後是新的一天");
+  for (let i = 0; i < 20; i++) care.noteDay(dev, at("2026-12-22T08:00:00") + i * 86400000, 0);
+  assert.equal(dev.days.length, 14, "只留 14 天");
+  assert.equal(care.todayOf(dev, at("2027-01-10T09:00:00")).first, "08:00");
+  assert.equal(care.dayGrid(dev, at("2027-01-10T09:00:00")).length, 14);
+  // 心跳：照原本的節流，寫的時候順手帶上
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x" } });
+  await call(env, "/api/config?id=tv-1&m=Box");
+  const w = env.CONFIG_KV.writes;
+  await call(env, "/api/config?id=tv-1&m=Box");
+  assert.equal(env.CONFIG_KV.writes, w, "沒變化不寫");
+  assert.equal((await env.CONFIG_KV.get("dev:tv-1", { type: "json" })).days.length, 1);
+  const p = await call(env, "/admin/partial?name=devices");
+  assert.match(p.text, /class="life"/);
+});
+
+await test("3.0：報平安 — 平常這時間早開了今天還沒開 → 通知一次；之後開了再報一聲；資料不夠、沒開這功能都不吵", async () => {
+  const care = await import("../src/care.js");
+  const at = (s) => Date.parse(s + "+08:00");
+  const days = ["15", "16", "17", "18", "19", "20"].map((d, i) => ["202612" + d, "0" + (6 + (i % 2)) + ":30", 60, 1 << 7]);
+  const now = at("2026-12-21T09:20:00");
+  assert.equal(care.minText(care.usualOpen({ days }, now)), "07:00");
+  assert.equal(care.careState({ days }, at("2026-12-21T08:30:00")).state, "wait");
+  assert.equal(care.careState({ days }, now).state, "late");
+  assert.equal(care.careState({ days: days.slice(0, 3) }, now).state, "none");
+  assert.equal(care.careState({ days }, at("2026-12-21T23:30:00")).state, "wait", "半夜不吵");
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x", alertsEnabled: true, tgBotToken: TOK, tgChatId: "1" }, "dev:tv-1": { id: "tv-1", nick: "阿嬤房", lastSeen: new Date(now - 14 * 3600000).toISOString(), now: "民視", days }, "dev:tv-2": { id: "tv-2", nick: "客廳", lastSeen: new Date(now - 14 * 3600000).toISOString(), days } });
+  await call(env, "/admin/device", { method: "POST", body: { id: "tv-1", action: "care", value: "on" } });
+  const realFetch = globalThis.fetch;
+  const tg = [];
+  globalThis.fetch = tgMock(tg, null, realFetch);
+  const { runMonitorTick } = await import("../src/monitor.js");
+  try {
+    await runMonitorTick(env, now);
+    assert.equal(tg.length, 1, tg.join("\n"));
+    assert.match(tg[0], /今天還沒開電視<\/b> 阿嬤房/);
+    assert.match(tg[0], /平常大約 07:00 就會開/);
+    await runMonitorTick(env, now + 300000);
+    assert.equal(tg.length, 1, "一天一次");
+    const d = await env.CONFIG_KV.get("dev:tv-1", { type: "json" });
+    d.days.push(["20261221", "10:05", 0, 1 << 10]);
+    d.lastSeen = new Date(now + 45 * 60000).toISOString();
+    await env.CONFIG_KV.put("dev:tv-1", JSON.stringify(d));
+    await runMonitorTick(env, now + 46 * 60000);
+    assert.equal(tg.length, 2);
+    assert.match(tg[1], /開電視了/);
+    const log = (await env.CONFIG_KV.get("mon:state", { type: "json" })).log;
+    assert.equal(log[0].who, "阿嬤房");
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+await test("3.0：協助模式 — 打開選台畫面後 10 分鐘內盒子 10 秒報到一次、換台立刻記；不進操作紀錄；時間到自動恢復", async () => {
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x" } });
+  await call(env, "/api/config?id=tv-old&m=Box&v=1.0.0.30");
+  await call(env, "/admin/device", { method: "POST", body: { id: "tv-old", action: "assist" } });
+  assert.match((await call(env, "/admin/device", { method: "POST", body: { id: "tv-old", action: "cmd", value: "tune", arg: "5" } })).json.message, /約 90 秒內換到 5/, "舊版 App 不認得快速報到，不能說幾秒");
+  assert.match((await call(env, "/admin/partial?name=devices")).text, /這台的 App 是 1\.0\.0\.30，更新到 1\.0\.0\.31 才會跳出提醒/);
+  await env.CONFIG_KV.delete("audit");
+  await call(env, "/api/config?id=tv-1&m=Box&v=1.0.0.31&now=" + encodeURIComponent("民視"));
+  let r = await call(env, "/admin/device", { method: "POST", body: { id: "tv-1", action: "assist" } });
+  assert.equal(r.json.ok, true);
+  assert.equal(await env.CONFIG_KV.get("audit"), null, "不進操作紀錄");
+  assert.equal((await call(env, "/api/config?id=tv-1&m=Box&now=" + encodeURIComponent("民視"))).json.beatSec, 10);
+  r = await call(env, "/admin/device", { method: "POST", body: { id: "tv-1", action: "cmd", value: "tune", arg: "72", label: "TVBS新聞" } });
+  assert.match(r.json.message, /幾秒內換到 72 TVBS新聞/);
+  const w = env.CONFIG_KV.writes;
+  await call(env, "/api/config?id=tv-1&m=Box&now=" + encodeURIComponent("TVBS新聞"));
+  assert.equal(env.CONFIG_KV.writes, w + 1, "協助中換台立刻寫，管理頁馬上看得到");
+  const adm = await env.CONFIG_KV.get("devadm:tv-1", { type: "json" });
+  adm.assistUntil = new Date(Date.now() - 1000).toISOString();
+  await env.CONFIG_KV.put("devadm:tv-1", JSON.stringify(adm));
+  assert.equal((await call(env, "/api/config?id=tv-1&m=Box&now=" + encodeURIComponent("TVBS新聞"))).json.beatSec, 0);
+  for (const [action, value, field, want] of [["place", " 老 家 ", "group", "老 家"], ["note", "遙控器\n在抽屜", "note", "遙控器 在抽屜"]]) {
+    await call(env, "/admin/device", { method: "POST", body: { id: "tv-1", action, value } });
+    assert.equal((await env.CONFIG_KV.get("devadm:tv-1", { type: "json" }))[field], want);
+  }
+});
+
+await test("3.0：警示紀錄看得出是哪一台（新舊格式都行）；Telegram 訊息一律跳脫", async () => {
+  const { tgHtml } = await import("../src/monitor.js");
+  assert.equal(tgHtml("<b>A & B</b> <i>x</i> &amp; <"), "<b>A &amp; B</b> &lt;i>x&lt;/i> &amp; &lt;");
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x" }, "mon:state": { v: 1, src: { state: "ok" }, dev: {}, hist: [], log: [
+    { at: new Date().toISOString(), kind: "dev_off", text: "⚫ 重點盒子離線 客廳 電視（tv-1）\n已 200 分鐘沒有心跳", status: "sent" },
+    { at: new Date().toISOString(), kind: "care_late", who: "阿嬤房", text: "🟠 今天還沒開電視 阿嬤房\n平常大約 07:00", status: "sent" },
+    { at: new Date().toISOString(), kind: "src_down", text: "🔴 直播源異常（已 10 分鐘）\n原因：x", status: "sent" },
+  ] } });
+  const a = await call(env, "/admin/partial?name=alerts");
+  assert.match(a.text, /<b>電視離線：客廳 電視<\/b>/);
+  assert.match(a.text, /<b>今天還沒開電視：阿嬤房<\/b>/);
+  assert.match(a.text, /<b>直播源異常<\/b>/);
+});
+
+await test("3.0：匯出／匯入帶著提醒與音量設定；設定歷史只列真的改過的項目", async () => {
+  const rem = [{ id: "r00aa11", text: "吃藥", hm: "08:00", days: "1", to: [], on: true }];
+  const env = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/x", reminders: rem, autoVolume: false } });
+  const ex = JSON.parse((await call(env, "/admin/export?what=config")).text);
+  assert.equal(ex.autoVolume, false);
+  assert.equal(ex.reminders.length, 1);
+  const env2 = makeEnv({ config: { version: 1, subscriptionUrl: "http://src/y" } });
+  const fd = new FormData();
+  fd.append("action", "import_config");
+  fd.append("file", new Blob([JSON.stringify({ ...ex, reminders: [{ text: "壞的" }, ...ex.reminders] })], { type: "application/json" }), "c.json");
+  const r = await call(env2, "/admin/upload", { method: "POST", body: fd });
+  assert.equal(r.json.ok, true, r.text);
+  const cfg = await env2.CONFIG_KV.get("config", { type: "json" });
+  assert.equal(cfg.autoVolume, false);
+  assert.deepEqual(cfg.reminders.map((x) => x.text), ["吃藥"], "壞掉的提醒略過");
+  // 2.x 存的歷史沒有新欄位 → 不該說「之後改了音量拉平」
+  const env3 = makeEnv({ config: { version: 3, subscriptionUrl: "http://src/x", autoVolume: true, notice: "新" }, cfghist: [{ version: 2, subscriptionUrl: "http://src/x", notice: "舊" }] });
+  const s = await call(env3, "/admin/partial?name=system");
+  assert.match(s.text, /之後改了：公告</);
+});
+
 console.log(`\n${passed} passed, ${failures.length} failed`);
 if (failures.length) {
-  for (const [n, e] of failures) console.log("FAIL:", n, "\n", e && e.stack);
+  for (const [n] of failures) console.log("FAIL:", n);
   process.exit(1);
 }

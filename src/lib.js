@@ -25,6 +25,8 @@ export const CFG_HIST_KEY = "cfghist";
 export const CFG_HIST_MAX = 12;
 /** 家用備援代理的登記紀錄（POST /api/home-proxy 寫入） */
 export const HOME_PROXY_KEY = "homeproxy";
+/** 頻道目錄（監控每 5 分鐘抓清單時順便整理；內容變了才寫）：看圖選台、電視牆用 */
+export const CATALOG_KEY = "chan";
 /** 家用代理登記內容沒變時，最短寫回間隔（省 KV 寫入額度） */
 export const HOME_WRITE_MIN_MS = 30 * 60 * 1000;
 /** 家用代理「線上」判定：最後紀錄在此時間內（寫入節流 30 分 ＋ 15 分寬限；紀錄最多舊 30 分鐘） */
@@ -35,7 +37,7 @@ export const HOME_FRESH_MS = 2 * 60 * 60 * 1000;
 export const HOME_BOX_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /** 程式版本（/api/health 回傳，部署後用來確認新版已生效） */
-export const BUILD = "2.6.0";
+export const BUILD = "3.0.0";
 
 /** 管理密碼猜錯限速：同一 IP 每 10 分鐘最多幾次 */
 export const ADMIN_RL_MAX = 20;
@@ -47,7 +49,7 @@ export const NEWDEV_RL_TTL_SEC = 3600;
 export const NEWDEV_TTL_SEC = 7 * 86400;
 
 /** 裝置紀錄裡屬於管理員的欄位（存 devadm:<id>；舊資料若還在 dev:<id> 會自動搬過去） */
-export const ADMIN_DEVICE_FIELDS = ["nick", "blocked", "msg", "msgLevel", "autostart", "autostartAt", "authorized", "authedAt", "expireAt", "codeUsed", "fontScale", "cmd", "lastAck", "watch", "group", "note"];
+export const ADMIN_DEVICE_FIELDS = ["nick", "blocked", "msg", "msgLevel", "autostart", "autostartAt", "authorized", "authedAt", "expireAt", "codeUsed", "fontScale", "cmd", "lastAck", "watch", "group", "note", "care", "assistUntil"];
 
 /** 列舉上限（KV list 單次最多 1000 筆） */
 export const DEVICE_LIST_MAX = 1000;
@@ -60,6 +62,18 @@ export const DEVICE_WRITE_MIN_MS = 10 * 60 * 1000;
 export const ONLINE_MS = 15 * 60 * 1000;
 /** lastSeen 在此時間內視為「今日曾上線」 */
 export const TODAY_MS = 24 * 60 * 60 * 1000;
+
+/** 版本字串「1.0.0.27」→ 27 */
+export function verNum(v) {
+  const m = String(v || "").match(/(\d+)\s*$/);
+  return m ? parseInt(m[1], 10) : 0;
+}
+/** 這一版 App 起才認得：定時提醒、協助模式的快速報到、音量拉平 */
+export const APP_CARE_VER = 31;
+
+/** 協助模式：打開某台的「幫他換台」後，這段時間內盒子改成 ASSIST_BEAT_SEC 秒報到一次，指令幾秒就到 */
+export const ASSIST_MS = 10 * 60 * 1000;
+export const ASSIST_BEAT_SEC = 10;
 
 /** 遠端指令未送達的保留時間（超過就作廢，避免隔天才突然切台） */
 export const CMD_TTL_MS = 6 * 60 * 60 * 1000;
@@ -101,6 +115,10 @@ export const DEFAULT_CONFIG = {
   showClock: false,
   // 是否允許盒子提示 OTA 更新（關閉可避免長輩看到更新視窗）
   otaEnabled: true,
+  // 音量拉平：各台大小聲差很多時，盒子自動把音量調到差不多（App 1.0.0.31+）
+  autoVolume: true,
+  // 定時提醒（吃藥、量血壓…）：[{ id, text, hm:"08:00", days:"1234567", to:[] 空=全部電視, on, nag }]，見 care.js
+  reminders: [],
   // ── 警示（只給管理員；不會下發到盒子，見 ADMIN_ONLY_KEYS） ──
   alertsEnabled: false,
   tgBotToken: "",
@@ -123,8 +141,8 @@ export const DEFAULT_CONFIG = {
   updatedAt: "2026-06-26T00:00:00Z",
 };
 
-/** 這些欄位只屬於管理員，/api/config 一律不下發（含 Telegram token、家用代理金鑰） */
-export const ADMIN_ONLY_KEYS = ["alertsEnabled", "tgBotToken", "tgChatId", "alertSourceMin", "alertDeviceOfflineMin", "alertQuiet", "alertBoxFail", "alertStall", "homeProxyRole", "homeProxyKey"];
+/** 這些欄位只屬於管理員，/api/config 一律不下發原樣（含 Telegram token、家用代理金鑰；提醒會依裝置過濾後另外給） */
+export const ADMIN_ONLY_KEYS = ["alertsEnabled", "tgBotToken", "tgChatId", "alertSourceMin", "alertDeviceOfflineMin", "alertQuiet", "alertBoxFail", "alertStall", "homeProxyRole", "homeProxyKey", "reminders"];
 
 /** 去掉管理員專用欄位後的設定（給盒子看的版本） */
 export function publicConfig(config) {
@@ -223,22 +241,24 @@ export async function loadConfigHistory(env) {
 /** 兩份設定的差異欄位名稱（給歷史列表顯示「改了什麼」） */
 export function diffConfigKeys(a, b) {
   const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+  // 舊快照沒有後來才新增的欄位：當作預設值來比，不然每次改版歷史都會冒出一串「改了」
+  const val = (o, k) => JSON.stringify(o && o[k] !== undefined ? o[k] : DEFAULT_CONFIG[k]);
   const out = [];
   for (const k of keys) {
     if (k === "version" || k === "updatedAt") continue;
-    if (JSON.stringify(a ? a[k] : undefined) !== JSON.stringify(b ? b[k] : undefined)) out.push(k);
+    if (val(a, k) !== val(b, k)) out.push(k);
   }
   return out;
 }
 
 /** 設定欄位的中文名稱（歷史 / 匯入顯示用） */
 export const CONFIG_LABELS = {
-  subscriptionUrl: "直播源", backupSubscriptionUrl: "備援直播源", pollIntervalMinutes: "重載間隔", forceRefresh: "強制刷新", autostart: "開機自啟",
+  subscriptionUrl: "直播源", backupSubscriptionUrl: "備援直播源", pollIntervalMinutes: "重載間隔", forceRefresh: "強制刷新", autostart: "開機自動打開",
   notice: "公告", noticeUntil: "公告到期", marquee: "跑馬燈", marqueeUntil: "跑馬燈到期", contactText: "聯絡文字", contactQrVer: "聯絡 QR",
   requireActivation: "授權機制", activationTitle: "啟動頁標題", activationText: "啟動頁說明", codeDigits: "啟動碼位數",
-  fontScale: "全域字體", showClock: "時鐘", otaEnabled: "OTA 提示",
+  fontScale: "字的大小", showClock: "時鐘", otaEnabled: "更新提示", autoVolume: "音量拉平", reminders: "定時提醒",
   alertsEnabled: "警示開關", tgBotToken: "Telegram Token", tgChatId: "Telegram Chat", alertSourceMin: "直播源異常門檻",
-  alertDeviceOfflineMin: "盒子離線門檻", alertQuiet: "靜音時段", alertBoxFail: "載入失敗通知", alertStall: "播放卡頓通知",
+  alertDeviceOfflineMin: "電視離線門檻", alertQuiet: "靜音時段", alertBoxFail: "載入失敗通知", alertStall: "播放卡頓通知",
   homeProxyRole: "家用備援角色", homeProxyKey: "家用備援金鑰",
 };
 export function configLabel(k) {
@@ -280,7 +300,17 @@ export function jsonResponse(obj, status, extraHeaders) {
   });
 }
 
-export function htmlResponse(html, status) {
+/**
+ * 內容安全政策：只跑自己網域的程式檔，頁面裡沒有任何行內程式。
+ * 圖片放行 https：頻道畫面與台標直接向官方圖片主機拿（瀏覽器載入，不經過 Worker）。
+ */
+export const PAGE_CSP = [
+  "default-src 'none'", "script-src 'self'", "style-src 'self' 'unsafe-inline'", "font-src 'self'",
+  "img-src 'self' https: data: blob:", "connect-src 'self'", "manifest-src 'self'", "form-action 'self'",
+  "base-uri 'none'", "frame-ancestors 'none'",
+].join("; ");
+
+export function htmlResponse(html, status, extraHeaders) {
   return new Response(html, {
     status: status || 200,
     headers: {
@@ -288,9 +318,10 @@ export function htmlResponse(html, status) {
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "X-Frame-Options": "DENY",
-      "Content-Security-Policy": "frame-ancestors 'none'",
+      "Content-Security-Policy": PAGE_CSP,
       "Referrer-Policy": "same-origin",
       "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+      ...(extraHeaders || {}),
     },
   });
 }
@@ -499,6 +530,20 @@ export function formatTaipeiTime(iso) {
   const t = new Date(d.getTime() + 8 * 60 * 60 * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   return pad(t.getUTCHours()) + ":" + pad(t.getUTCMinutes());
+}
+
+/** 台灣時間的年月日時分（給提醒、作息用） */
+export function taipeiParts(ms) {
+  const t = new Date((ms == null ? Date.now() : ms) + 8 * 3600000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return {
+    ymd: "" + t.getUTCFullYear() + pad(t.getUTCMonth() + 1) + pad(t.getUTCDate()),
+    hm: pad(t.getUTCHours()) + ":" + pad(t.getUTCMinutes()),
+    hour: t.getUTCHours(),
+    minutes: t.getUTCHours() * 60 + t.getUTCMinutes(),
+    /** 1 = 週一 … 7 = 週日 */
+    dow: t.getUTCDay() || 7,
+  };
 }
 
 export function parseIntOr(v, fallback) {

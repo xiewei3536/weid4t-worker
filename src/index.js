@@ -10,9 +10,9 @@
  *   4. 家用備援：家裡電腦的代理自動登記（POST /api/home-proxy），只下發給同一個家的盒子。
  *
  * 設計重點：
- *   - 零依賴，只用 Workers 內建 Web API；程式拆成 lib / api / admin / ui 四個模組。
+ *   - 零依賴，只用 Workers 內建 Web API；畫面的樣式、程式、字型是 public/ui 的靜態檔（由 Cloudflare 直接送出，不進 Worker）。
  *   - 設定與裝置都存 KV（binding：CONFIG_KV）；心跳寫入有節流，適合免費方案。
- *   - 管理頁 Basic Auth（env.ADMIN_PASSWORD）＋同源 CSRF 檢查；啟動碼有 IP 限速。
+ *   - 管理頁登入（env.ADMIN_PASSWORD；登入頁發簽章 cookie，Basic Auth 也通）＋同源 CSRF 檢查；密碼與啟動碼都有 IP 限速。
  *   - 影片串流不經過本 Worker（盒子直連源站），流量極小。
  */
 
@@ -28,17 +28,24 @@ import {
 } from "./api.js";
 import {
   handleAdminAlerts,
+  handleAdminChannels,
   handleAdminCodes,
   handleAdminDevice,
   handleAdminExport,
+  handleAdminGuide,
+  handleAdminLogin,
+  handleAdminLogout,
   handleAdminPage,
   handleAdminPartial,
+  handleAdminReminders,
   handleAdminSave,
   handleAdminSystem,
   handleAdminTest,
   handleAdminUpload,
 } from "./admin.js";
 import { runMonitorTick } from "./monitor.js";
+import { iconSvg } from "./brand.js";
+import { landingHtml } from "./pages.js";
 
 export default {
   /** Cron Trigger（wrangler.toml 每 5 分鐘）：監控直播源與盒子、必要時發 Telegram 警示 */
@@ -75,6 +82,12 @@ export default {
       if (pathname === "/admin" && method === "GET") return await handleAdminPage(request, env);
       if (pathname === "/admin/partial" && method === "GET") return await handleAdminPartial(request, env);
       if (pathname === "/admin/export" && method === "GET") return await handleAdminExport(request, env);
+      if (pathname === "/admin/channels" && method === "GET") return await handleAdminChannels(request, env);
+      if (pathname === "/admin/guide" && method === "GET") return await handleAdminGuide(request, env);
+      if (pathname === "/admin/login" && method === "POST") return await handleAdminLogin(request, env);
+      if (pathname === "/admin/login" && method === "GET") return new Response(null, { status: 303, headers: { Location: "/admin" } });
+      if (pathname === "/admin/logout" && method === "POST") return await handleAdminLogout(request);
+      if (pathname === "/admin/reminders" && method === "POST") return await handleAdminReminders(request, env);
       if (pathname === "/admin/save" && method === "POST") return await handleAdminSave(request, env);
       if (pathname === "/admin/test" && method === "POST") return await handleAdminTest(request, env);
       if (pathname === "/admin/device" && method === "POST") return await handleAdminDevice(request, env);
@@ -83,7 +96,7 @@ export default {
       if (pathname === "/admin/system" && method === "POST") return await handleAdminSystem(request, env);
       if (pathname === "/admin/alerts" && method === "POST") return await handleAdminAlerts(request, env);
 
-      if (pathname === "/" && method === "GET") return htmlResponse(landingHtml(), 200);
+      if (pathname === "/" && method === "GET") return htmlResponse(landingHtml(url.origin), 200);
       if (pathname === "/robots.txt") return textResponse("User-agent: *\nDisallow: /\n", 200);
 
       return textResponse("Not Found", 404);
@@ -104,24 +117,29 @@ function manifestResponse(origin) {
   const m = {
     name: "偉電視管理中心",
     short_name: "偉電視",
+    id: "/admin",
     start_url: "/admin",
     scope: "/",
     display: "standalone",
-    background_color: "#0B1018",
-    theme_color: "#0B1018",
-    icons: [{ src: origin + "/asset/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }],
+    background_color: "#08080A",
+    theme_color: "#08080A",
+    icons: [
+      { src: origin + "/ui/icon-192.png", sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: origin + "/ui/icon-512.png", sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: origin + "/ui/icon-mask.png", sizes: "512x512", type: "image/png", purpose: "maskable" },
+      { src: origin + "/asset/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+    ],
   };
   return new Response(JSON.stringify(m), {
     status: 200,
-    headers: { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "public, max-age=86400" },
+    headers: { "Content-Type": "application/manifest+json; charset=utf-8", "Cache-Control": "public, max-age=3600" },
   });
 }
 
 function iconResponse() {
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2DD4BF"/><stop offset="1" stop-color="#0EA5A0"/></linearGradient></defs><rect width="128" height="128" rx="30" fill="#0B1018"/><rect x="14" y="14" width="100" height="100" rx="24" fill="url(#g)"/><text x="64" y="86" font-size="62" font-weight="900" text-anchor="middle" font-family="PingFang TC, Noto Sans TC, sans-serif" fill="#052A26">偉</text></svg>`;
-  return new Response(svg, {
+  return new Response(iconSvg(), {
     status: 200,
-    headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=604800", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" },
+    headers: { "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" },
   });
 }
 
@@ -148,13 +166,4 @@ async function handleAssetQr(env) {
       ...CORS_HEADERS,
     },
   });
-}
-
-function landingHtml() {
-  return `<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>偉電視 · 控制平面</title>
-<style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(170deg,#0B1018,#060810);color:#EEF2F7;font-family:-apple-system,"PingFang TC","Noto Sans TC","Microsoft JhengHei",system-ui,sans-serif}
-.c{text-align:center;padding:32px}.l{width:56px;height:56px;border-radius:18px;margin:0 auto 14px;background:linear-gradient(135deg,#2DD4BF,#0EA5A0);display:flex;align-items:center;justify-content:center;font-weight:900;font-size:26px;color:#052A26}
-h1{font-size:20px;margin:0 0 6px}p{color:#98A3B6;font-size:14px;margin:0 0 18px}a{display:inline-block;padding:12px 22px;border-radius:12px;background:#2DD4BF;color:#04201E;font-weight:700;text-decoration:none}</style></head>
-<body><div class="c"><div class="l">偉</div><h1>偉電視控制平面運作中</h1><p>盒子設定端點 /api/config</p><a href="/admin">進入管理中心</a></div></body></html>`;
 }

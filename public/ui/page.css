@@ -1,0 +1,64 @@
+/* 偉電視：公開首頁、登入、結果頁。背景就是一張電視檢驗圖；登入前是暗的，每打一個字亮一條 */
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:#08080A;color:#F2EFE6;font:400 17px/1.65 "Microsoft JhengHei UI","PingFang TC","Noto Sans TC","Noto Sans CJK TC",system-ui,sans-serif;display:grid;place-items:center;overflow:hidden auto;-webkit-font-smoothing:antialiased}
+.vh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.tc{position:fixed;inset:0;display:flex;flex-direction:column}
+.tc>div{display:flex}
+.t1{flex:67}.t2{flex:8}.t3{flex:25}
+.tc i{flex:1;margin-right:-1px;background:var(--k);transition:opacity .28s,filter .28s}
+.t1 i:nth-child(1){--k:#F2EFE6}.t1 i:nth-child(2){--k:#FFC917}.t1 i:nth-child(3){--k:#14D9E6}.t1 i:nth-child(4){--k:#2FE07A}.t1 i:nth-child(5){--k:#FF3FA4}.t1 i:nth-child(6){--k:#FF4B3A}.t1 i:nth-child(7){--k:#3D6BFF}
+.t2 i:nth-child(1){--k:#3D6BFF}.t2 i:nth-child(3){--k:#FF3FA4}.t2 i:nth-child(5){--k:#14D9E6}.t2 i:nth-child(7){--k:#F2EFE6}.t2 i:nth-child(even){--k:#101014}
+.t3 i:nth-child(1){--k:#13294B;flex:1.25}.t3 i:nth-child(2){--k:#F2EFE6;flex:1.25}.t3 i:nth-child(3){--k:#33127A;flex:1.25}.t3 i:nth-child(4){--k:#101014;flex:1.25}.t3 i:nth-child(5){--k:#1a1a1f;flex:1}.t3 i:nth-child(6){--k:#101014;flex:1}
+.t1 i{animation:in .9s cubic-bezier(.16,1,.3,1) backwards;transform-origin:50% 0}
+.t1 i:nth-child(2){animation-delay:.05s}.t1 i:nth-child(3){animation-delay:.1s}.t1 i:nth-child(4){animation-delay:.15s}.t1 i:nth-child(5){animation-delay:.2s}.t1 i:nth-child(6){animation-delay:.25s}.t1 i:nth-child(7){animation-delay:.3s}
+@keyframes in{from{transform:scaleY(0)}}
+.t2,.t3{animation:up .6s .5s backwards}
+@keyframes up{from{opacity:0}}
+.dim .tc i{opacity:.16}
+.dim .t1 i.on{opacity:1}
+.bad .tc i{opacity:.14}
+body::after{content:"";position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(180deg,rgba(0,0,0,.16) 0 1px,transparent 1px 3px),radial-gradient(120% 100% at 50% 45%,transparent 45%,rgba(0,0,0,.55))}
+.id{position:relative;z-index:2;background:#08080A;padding:38px 46px 34px;margin:24px 0;width:min(430px,calc(100vw - 40px));text-align:center;animation:id .7s .55s cubic-bezier(.16,1,.3,1) backwards}
+@keyframes id{from{transform:scaleY(.01) scaleX(.6);filter:brightness(5)}}
+.wide .id{width:min(660px,calc(100vw - 32px));text-align:left}
+.wm{display:block;height:64px;width:auto;margin:0 auto;overflow:visible}
+.wm.xl{height:104px}
+.wide .wm{margin:0}
+.wm rect{animation:drop .7s cubic-bezier(.16,1,.3,1) backwards;animation-delay:calc(var(--i)*60ms + .85s)}
+@keyframes drop{from{transform:translateY(-140px);opacity:0}}
+h1{font:900 34px/1.3 WHead,"Noto Sans TC","PingFang TC","Microsoft JhengHei UI",sans-serif;letter-spacing:.1em;margin:20px 0 4px;text-indent:.1em}
+.wide h1{font-size:27px;letter-spacing:.02em;text-indent:0}
+p{margin:6px 0 0;color:#C9C6BD}
+.go{display:block;background:#F2EFE6;color:#0A0A0C;font-weight:700;padding:14px;margin-top:26px;text-decoration:none;transition:background .2s,transform .2s}
+.go:hover{background:#FFC917;transform:translateY(-2px)}
+form{margin:22px 0 0}
+.pw{display:flex;background:#1C1C22;border-bottom:4px solid #F2EFE6}
+.pw input{flex:1;min-width:0;border:0;background:none;color:inherit;font:inherit;font-size:19px;padding:13px 16px;outline:0;letter-spacing:.06em}
+.pw input::placeholder{color:#8b8983;letter-spacing:0}
+.pw button{border:0;background:#F2EFE6;color:#0A0A0C;width:56px;display:grid;place-items:center;cursor:pointer;transition:background .2s}
+.pw button:hover{background:#FFC917}
+.pw:focus-within{border-color:#FFC917}
+.ic{width:24px;height:24px}
+.err{min-height:28px;margin:9px 0 0;color:#FF8B7F;font-weight:700}
+.alt{margin-top:2px;font-size:14px}
+.alt a{color:#8b8983;text-underline-offset:4px}
+.alt a:hover{color:#F2EFE6}
+:focus-visible{outline:3px solid #FFC917;outline-offset:3px}
+.pw input:focus-visible{outline:0}
+.busy .t1 i{opacity:1;animation:wave 1s ease-in-out infinite;animation-delay:calc(var(--n,0)*90ms)}
+@keyframes wave{0%,100%{transform:scaleY(1)}50%{transform:scaleY(.72)}}
+.shake .id{animation:shake .42s}
+@keyframes shake{20%{transform:translateX(-13px)}45%{transform:translateX(10px)}70%{transform:translateX(-6px)}}
+.bye .id{animation:off .42s cubic-bezier(.7,0,.16,1) forwards}
+@keyframes off{45%{transform:scaleY(.012) scaleX(1);filter:brightness(4)}100%{transform:scaleY(.012) scaleX(0);filter:brightness(8)}}
+ol{margin:18px 0;padding:0;list-style:none;counter-reset:s}
+ol li{counter-increment:s;position:relative;padding:8px 0 8px 42px}
+ol li::before{content:counter(s);position:absolute;left:0;top:9px;width:28px;height:28px;background:#FFC917;color:#0A0A0C;font:800 20px/28px WNum,sans-serif;text-align:center}
+code{background:#1C1C22;padding:2px 7px;font:15px/1.5 Consolas,ui-monospace,monospace;word-break:break-all}
+.msg{font-size:18px;color:#F2EFE6}
+.fine{font-size:14px;color:#8b8983}
+textarea{width:100%;margin-top:16px;background:#1C1C22;border:0;color:inherit;padding:10px 16px;font:800 28px/1.5 WNum,sans-serif;letter-spacing:.05em}
+@media (max-width:520px){.id{padding:32px 26px 26px}}
+@media (max-height:470px){.wm.xl{height:66px}.id{padding:22px 40px 18px;margin:12px 0}h1{margin-top:12px;font-size:28px}form{margin-top:12px}.go{margin-top:16px}}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}

@@ -12,7 +12,7 @@
  */
 
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
-const UA = "WeiTV-Monitor/2.5 (stream-probe)";
+const UA = "WeiTV-Monitor/3.0 (stream-probe)";
 /** 跟新版 App 一樣要「新版清單」（固定台號、官網暫時不給看的台先不列）；舊伺服器與其他來源會忽略這個標頭 */
 const PLAYLIST_HEADERS = { "X-WeiTV-Playlist": "2" };
 /** 切片至少要拿到這麼多才算播得出來（真的切片約 1 MB；錯誤頁只有幾百 bytes） */
@@ -287,6 +287,7 @@ export async function probeLine(subscriptionUrl, nowMs) {
   out.playlist = { status: p.status, ms: p.ms, channels };
   if (!p.ok) return { ...out, error: `頻道清單回 HTTP ${p.status}` };
   if (!isM3u(p.text) || !channels) return { ...out, error: "頻道清單不是 m3u 或沒有頻道" };
+  out.listText = p.text;   // 監控順手整理頻道目錄用（probeSummary 不會帶走，不會進 KV）
   const ch = pickProbeChannel(p.text, p.url);
   if (!ch) return { ...out, error: "頻道清單裡沒有可測的頻道" };
   out.channel = ch.name;

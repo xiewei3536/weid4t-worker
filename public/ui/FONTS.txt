@@ -1,0 +1,3 @@
+head.woff2  Noto Sans TC Black（子集）  Copyright 2014-2021 Adobe (http://www.adobe.com/)
+num.woff2   Barlow Condensed ExtraBold（子集）  Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
+兩套字型皆以 SIL Open Font License 1.1 授權：https://openfontlicense.org

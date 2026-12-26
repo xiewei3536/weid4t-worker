@@ -1,0 +1,9 @@
+/* 瀏覽器關掉 JavaScript 時：七個分頁直接往下排成一頁，表單照樣能送 */
+html,body{height:auto!important;overflow:visible!important}
+#tc,#bars,#gl,#veil,#util,#toast,[data-act]{display:none!important}
+body #stage,body.intro #stage,body .panel,body.intro .panel{visibility:visible!important}
+.panel{position:static!important;border-top:7px solid var(--c)}
+.panel::before{display:none}
+.scroll,.rail,.detail{position:static!important;height:auto!important;overflow:visible!important;transform:none!important;visibility:visible!important}
+.split{display:block!important;height:auto!important}
+.dv[hidden]{display:block!important;margin-top:34px}

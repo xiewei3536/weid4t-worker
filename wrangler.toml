@@ -12,6 +12,12 @@ main = "src/index.js"
 # Cloudflare 相容日期
 compatibility_date = "2025-06-01"
 
+# ── 靜態檔（管理頁的樣式、程式、字型、圖示）────────────────────
+# public/ 底下的檔由 Cloudflare 直接送出，不進 Worker、不算請求額度；沒對到檔案的網址才進 Worker。
+# 快取規則在 public/_headers；網址帶內容指紋（src/asset_v.js），改了檔案要跑 npm run stamp。
+[assets]
+directory = "./public"
+
 # ── KV namespace 綁定 ────────────────────────────────────────
 # 程式中以 env.CONFIG_KV 存取。
 # 「故意不寫 id」：一鍵部署 / wrangler v4 會自動建立此 namespace 並回填 id,

@@ -1,5 +1,5 @@
 /**
- * 偉電視（WeiTV）控制平面 — 管理頁後端（需 Basic Auth）
+ * 偉電視（WeiTV）控制平面 — 管理頁後端（需登入：登入頁 cookie 或 Basic Auth）
  * ----------------------------------------------------------------
  * 所有 POST 動作同時支援：
  *   • 管理頁前端 fetch（帶 X-Requested-With: fetch）→ 回 JSON，前端 toast + 局部刷新
@@ -9,11 +9,14 @@
 import {
   ADMIN_RL_MAX,
   ADMIN_RL_TTL_SEC,
+  APP_CARE_VER,
+  ASSIST_MS,
   CMD_TYPES,
   CODE_PREFIX,
   DEFAULT_CONFIG,
   DEVADM_PREFIX,
   DEVICE_PREFIX,
+  FONT_SCALE_OPTIONS,
   ONLINE_MS,
   OTA_CACHE_KEY,
   QR_ASSET_KEY,
@@ -43,58 +46,108 @@ import {
   relativeTime,
   saveConfig,
   timingSafeEqual,
+  verNum,
   wantsJson,
 } from "./lib.js";
 import { authorizeDevice, genCodeString, getLatestRelease, loadCodes, loadDevice, loadDevices, saveDeviceAdmin } from "./api.js";
 import { fetchSourceStatus, isValidTgToken, loadMonState, runMonitorTick, saveMonState, sendTelegram } from "./monitor.js";
-import { renderAdminHtml, renderCodesResultPage, renderPartial, renderResultPage, setupPasswordHtml } from "./ui.js";
+import { renderAdminHtml, renderPartial } from "./ui.js";
+import { loginHtml, renderCodesResultPage, renderResultPage, setupPasswordHtml } from "./pages.js";
 import { getText, isLanUrl, pickProbeChannel, probeStream } from "./probe.js";
+import { channelsResponse, guideResponse, loadCatalog } from "./catalog.js";
+import { REMINDER_MAX, cleanReminder, cleanReminders, daysText } from "./care.js";
+import { checkSession, clearSession, issueSession } from "./session.js";
+
+const SAVE_FAIL = "存不進去：資料庫暫時不能用，或今天的免費額度用完了。過一會兒再試";
 
 /* ================================================================
  *  驗證與安全
  * ================================================================ */
 
 /**
- * 驗證 Basic Auth。使用者名稱不限，密碼必須等於 env.ADMIN_PASSWORD。
- * 通過回傳 null；未通過回傳 401 Response（fetch 模式回 JSON，瀏覽器模式跳帳密框）。
- * 同一 IP 密碼連錯 ADMIN_RL_MAX 次 → 10 分鐘內回 429（防暴力猜密碼）。
+ * 驗證登入：登入頁發的 cookie，或 Basic Auth（使用者名稱不限，密碼必須等於 env.ADMIN_PASSWORD）。
+ * 回 { ok, setCookie, response }：
+ *   通過   → ok:true；setCookie 有值代表要順便發／換 cookie（Basic 登入成功、或舊 cookie 快到期）
+ *   未通過 → response 直接送出：fetch 模式回 JSON（relogin），一般瀏覽回登入頁（401，但不帶 WWW-Authenticate，
+ *            瀏覽器就不會跳出醜醜的帳密框）；網址帶 ?basic=1 才跳帳密框，給「用瀏覽器記住的密碼」用
+ * 同一 IP 密碼連錯 ADMIN_RL_MAX 次 → 10 分鐘內回 429（防暴力猜密碼，登入頁與 Basic 共用同一個計數）。
  */
-export async function checkAuth(request, env) {
+export async function authenticate(request, env) {
   const expected = env.ADMIN_PASSWORD;
-  if (!expected) return htmlResponse(setupPasswordHtml(), 200);
+  if (!expected) return { ok: false, response: htmlResponse(setupPasswordHtml(), 200) };
+
+  const sess = await checkSession(request, expected);
+  if (sess.ok) return { ok: true, setCookie: sess.renew ? await issueSession(request, expected) : "" };
 
   const header = request.headers.get("Authorization") || "";
   let attempted = false;
   if (header.startsWith("Basic ")) {
     attempted = true;
     try {
-      const decoded = atob(header.slice(6));
+      const decoded = new TextDecoder().decode(Uint8Array.from(atob(header.slice(6)), (c) => c.charCodeAt(0)));
       const idx = decoded.indexOf(":");
       const password = idx >= 0 ? decoded.slice(idx + 1) : "";
-      if (timingSafeEqual(password, expected)) return null;
+      if (timingSafeEqual(password, expected)) return { ok: true, setCookie: await issueSession(request, expected) };
     } catch (_) {}
   }
   if (attempted && (await rateLimited(env, "adm", clientIp(request), ADMIN_RL_MAX, ADMIN_RL_TTL_SEC))) {
-    const msg = "密碼錯誤次數過多，請 10 分鐘後再試";
-    if (wantsJson(request)) return jsonResponse({ ok: false, error: msg }, 429);
-    return new Response(msg, { status: 429, headers: { "Content-Type": "text/plain; charset=utf-8", "Retry-After": "600" } });
+    return { ok: false, response: tooManyTries(request) };
   }
   if (wantsJson(request)) {
-    return jsonResponse({ ok: false, error: "需要重新登入", relogin: true }, 401, {
-      "WWW-Authenticate": 'Basic realm="WeiTV Admin", charset="UTF-8"',
-    });
+    return { ok: false, response: jsonResponse({ ok: false, error: "需要重新登入", relogin: true }, 401) };
   }
-  return new Response("需要授權（請輸入管理密碼）", {
-    status: 401,
-    headers: {
-      "WWW-Authenticate": 'Basic realm="WeiTV Admin", charset="UTF-8"',
-      "Content-Type": "text/plain; charset=utf-8",
-    },
-  });
+  const url = new URL(request.url);
+  if (url.searchParams.get("basic") === "1") {
+    return {
+      ok: false,
+      response: new Response("需要授權（請輸入管理密碼）", {
+        status: 401,
+        headers: {
+          "WWW-Authenticate": 'Basic realm="WeiTV Admin", charset="UTF-8"',
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+        },
+      }),
+    };
+  }
+  return { ok: false, response: htmlResponse(loginHtml({ error: attempted ? "密碼不對，再試一次" : "" }), 401) };
+}
+
+function tooManyTries(request) {
+  const msg = "密碼錯誤次數過多，請 10 分鐘後再試";
+  if (wantsJson(request)) return jsonResponse({ ok: false, error: msg }, 429, { "Retry-After": "600" });
+  return htmlResponse(loginHtml({ error: msg, locked: true }), 429, { "Retry-After": "600" });
+}
+
+/** POST /admin/login：密碼對就發 cookie。沒有 JS 也能用（一般表單送出 → 303 回管理頁） */
+export async function handleAdminLogin(request, env) {
+  const expected = env.ADMIN_PASSWORD;
+  if (!expected) return htmlResponse(setupPasswordHtml(), 200);
+  const bad = csrfCheck(request);
+  if (bad) return bad;
+  const form = await readForm(request);
+  const password = form ? String(form.get("password") || "") : "";
+  if (password && timingSafeEqual(password, expected)) {
+    const cookie = await issueSession(request, expected);
+    if (wantsJson(request)) return jsonResponse({ ok: true }, 200, { "Set-Cookie": cookie });
+    return new Response(null, { status: 303, headers: { Location: "/admin", "Set-Cookie": cookie, "Cache-Control": "no-store" } });
+  }
+  if (await rateLimited(env, "adm", clientIp(request), ADMIN_RL_MAX, ADMIN_RL_TTL_SEC)) return tooManyTries(request);
+  if (wantsJson(request)) return jsonResponse({ ok: false, error: "密碼不對，再試一次" }, 401);
+  return htmlResponse(loginHtml({ error: "密碼不對，再試一次" }), 401);
+}
+
+/** POST /admin/logout：清掉這台瀏覽器的 cookie */
+export async function handleAdminLogout(request) {
+  const bad = csrfCheck(request);
+  if (bad) return bad;
+  const cookie = clearSession(request);
+  if (wantsJson(request)) return jsonResponse({ ok: true }, 200, { "Set-Cookie": cookie });
+  return new Response(null, { status: 303, headers: { Location: "/admin", "Set-Cookie": cookie, "Cache-Control": "no-store" } });
 }
 
 /**
- * CSRF 防護：瀏覽器會自動附帶 Basic Auth，所以要擋掉「從別的網站發出的 POST」。
+ * CSRF 防護：瀏覽器會自動附帶登入資訊，所以要擋掉「從別的網站發出的 POST」。
  * 現代瀏覽器帶 Sec-Fetch-Site；有帶且不是 same-origin/none 就拒絕。
  * 另外若帶 Origin，必須與本站相同。舊瀏覽器兩者都沒帶則放行。
  */
@@ -118,8 +171,8 @@ export function csrfCheck(request) {
 
 /** 通過驗證與 CSRF 後回傳 null，否則回傳要直接送出的 Response */
 async function guard(request, env) {
-  const unauthorized = await checkAuth(request, env);
-  if (unauthorized) return unauthorized;
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return auth.response;
   if (request.method === "POST") {
     const bad = csrfCheck(request);
     if (bad) return bad;
@@ -154,20 +207,21 @@ const str = (form, k) => (form.get(k) == null ? "" : String(form.get(k))).trim()
  *   page（整頁）= 全部；partial 名稱 → 只載該區塊會用到的東西。
  */
 const NEED = {
-  page: ["devices", "codes", "ota", "status", "bstatus", "mon", "audit", "hist", "home", "homekey"],
+  page: ["devices", "codes", "ota", "status", "bstatus", "mon", "audit", "hist", "home", "homekey", "catalog"],
   overview: ["devices", "ota", "status", "bstatus", "mon", "home"],
   devices: ["devices", "ota", "home"],
   codes: ["codes"],
-  source: [],
+  source: ["devices", "status", "bstatus", "mon", "home"],
   home: ["home", "homekey"],
-  auth: [],
-  notice: [],
-  system: ["ota", "audit", "hist"],
-  alerts: ["devices", "mon", "status"],
+  auth: ["devices"],
+  notice: ["devices"],
+  system: ["ota", "audit", "hist", "devices"],
+  alerts: ["devices", "mon"],
 };
 
-async function buildContext(request, env, part) {
-  const need = new Set(NEED[part] || NEED.page);
+async function buildContext(request, env, parts) {
+  const need = new Set();
+  for (const p of parts) for (const n of NEED[p] || []) need.add(n);
   const config = await loadConfig(env);
   // 「家用備援」卡片第一次出現時自動產生登記金鑰（只寫這一欄，不升版本、不進歷史）
   if (need.has("homekey") && !config.homeProxyKey) {
@@ -182,7 +236,7 @@ async function buildContext(request, env, part) {
   }
   const hasBackup = !!String(config.backupSubscriptionUrl || "").trim();
   let devicesError = false;
-  const [devices, codes, ota, sourceStatus, backupStatus, mon, audit, hist, homeProxy] = await Promise.all([
+  const [devices, codes, ota, sourceStatus, backupStatus, mon, audit, hist, homeProxy, catalog] = await Promise.all([
     need.has("devices")
       ? loadDevices(env).catch((err) => { console.error("裝置列舉失敗:", err); devicesError = true; return []; })
       : Promise.resolve([]),
@@ -194,9 +248,10 @@ async function buildContext(request, env, part) {
     need.has("audit") ? loadAudit(env) : Promise.resolve([]),
     need.has("hist") ? loadConfigHistory(env) : Promise.resolve([]),
     need.has("home") ? loadHomeProxy(env) : Promise.resolve(null),
+    need.has("catalog") ? loadCatalog(env) : Promise.resolve(null),
   ]);
   return {
-    config, devices, codes, ota, sourceStatus, backupStatus, mon, audit, hist, homeProxy, devicesError,
+    config, devices, codes, ota, sourceStatus, backupStatus, mon, audit, hist, homeProxy, catalog, devicesError,
     origin: new URL(request.url).origin,
     hasGithubToken: !!env.GITHUB_TOKEN,
   };
@@ -204,22 +259,35 @@ async function buildContext(request, env, part) {
 
 /** GET /admin */
 export async function handleAdminPage(request, env) {
-  const blocked = await guard(request, env);
-  if (blocked) return blocked;
-  const ctx = await buildContext(request, env, "page");
-  return htmlResponse(renderAdminHtml(ctx), 200);
+  const auth = await authenticate(request, env);
+  if (!auth.ok) return auth.response;
+  const url = new URL(request.url);
+  // 用瀏覽器帳密框登入成功（?basic=1）→ 發 cookie 後回乾淨網址
+  if (url.searchParams.has("basic")) {
+    return new Response(null, { status: 303, headers: { Location: "/admin", "Cache-Control": "no-store", ...(auth.setCookie ? { "Set-Cookie": auth.setCookie } : {}) } });
+  }
+  const ctx = await buildContext(request, env, ["page"]);
+  return htmlResponse(renderAdminHtml(ctx), 200, auth.setCookie ? { "Set-Cookie": auth.setCookie } : null);
 }
 
-/** GET /admin/partial?name=overview|devices|codes|source|home|system|notice|auth|alerts → HTML 片段 */
+/**
+ * GET /admin/partial?name=overview|devices|… → 單一區塊的 HTML；
+ * name=overview,devices（逗號分隔多個，或帶 json=1）→ JSON { ok, version, parts:{名稱: HTML} }，一次讀好共用資料，少花 KV list 額度。
+ */
 export async function handleAdminPartial(request, env) {
   const blocked = await guard(request, env);
   if (blocked) return blocked;
-  const name = new URL(request.url).searchParams.get("name") || "";
-  if (!(name in NEED) || name === "page") return jsonResponse({ ok: false, error: "未知區塊" }, 404);
-  const ctx = await buildContext(request, env, name);
-  const html = renderPartial(name, ctx);
-  if (html == null) return jsonResponse({ ok: false, error: "未知區塊" }, 404);
-  return new Response(html, {
+  const q = new URL(request.url).searchParams;
+  const raw = q.get("name") || "";
+  const names = [...new Set(raw.split(",").map((x) => x.trim()).filter(Boolean))];
+  if (!names.length || names.some((n) => !(n in NEED) || n === "page")) return jsonResponse({ ok: false, error: "未知區塊" }, 404);
+  const ctx = await buildContext(request, env, names);
+  if (names.length > 1 || q.get("json") === "1") {
+    const parts = {};
+    for (const n of names) parts[n] = renderPartial(n, ctx);
+    return jsonResponse({ ok: true, version: ctx.config.version, parts }, 200, { "X-Config-Version": String(ctx.config.version) });
+  }
+  return new Response(renderPartial(names[0], ctx), {
     status: 200,
     headers: {
       "Content-Type": "text/html; charset=utf-8",
@@ -227,6 +295,70 @@ export async function handleAdminPartial(request, env) {
       "X-Config-Version": String(ctx.config.version),
     },
   });
+}
+
+/** GET /admin/channels[?fresh=1]：頻道目錄（電視牆、看圖選台） */
+export async function handleAdminChannels(request, env) {
+  const blocked = await guard(request, env);
+  if (blocked) return blocked;
+  return channelsResponse(env, new URL(request.url).searchParams.get("fresh") === "1");
+}
+
+/** GET /admin/guide：節目表（各台現在在播什麼） */
+export async function handleAdminGuide(request, env) {
+  const blocked = await guard(request, env);
+  if (blocked) return blocked;
+  return guideResponse(env);
+}
+
+/* ================================================================
+ *  POST /admin/reminders — 定時提醒（add / toggle / delete）
+ *  不升設定版本、不進設定歷史：提醒每次心跳都會帶給盒子，常常在改，不該把 12 格的歷史洗掉。
+ * ================================================================ */
+
+export async function handleAdminReminders(request, env) {
+  const blocked = await guard(request, env);
+  if (blocked) return blocked;
+  const form = await readForm(request);
+  if (!form) return respond(request, false, "表單解析失敗");
+  const action = str(form, "action");
+  const config = await loadConfig(env);
+  const list = cleanReminders(config.reminders);
+  const refresh = ["notice", "devices"];
+  let msg = "";
+  let next = list;
+
+  if (action === "add") {
+    const text = str(form, "text");
+    const hm = str(form, "hm");
+    const days = form.getAll("day").map(String).join("") || str(form, "days");
+    if (!text) return respond(request, false, "請寫下要提醒什麼，例如「吃血壓藥」", null, config);
+    if (!/^\d{1,2}:\d{2}$/.test(hm)) return respond(request, false, "請選提醒的時間", null, config);
+    if (!/[1-7]/.test(days)) return respond(request, false, "請至少選一天", null, config);
+    if (list.length >= REMINDER_MAX) return respond(request, false, `提醒最多 ${REMINDER_MAX} 則，請先刪掉不用的`, null, config);
+    const r = cleanReminder({ text, hm, days, to: form.getAll("to").map(String).filter(Boolean), nag: form.get("nag") === "on" });
+    if (!r) return respond(request, false, "時間不正確", null, config);
+    next = list.concat(r);
+    msg = `已加入提醒：${daysText(r.days)} ${r.hm}「${r.text}」${r.to.length ? `（${r.to.length} 台電視）` : "（全部電視）"}`;
+  } else {
+    const id = str(form, "id");
+    const r = list.find((x) => x.id === id);
+    if (!r) return respond(request, false, "找不到這則提醒（可能已經刪掉了）", { refresh }, config);
+    if (action === "delete") {
+      next = list.filter((x) => x.id !== id);
+      msg = `已刪除提醒「${r.text}」`;
+    } else if (action === "toggle") {
+      next = list.map((x) => (x.id === id ? { ...x, on: !x.on } : x));
+      msg = r.on ? `已暫停提醒「${r.text}」` : `已恢復提醒「${r.text}」`;
+    } else return respond(request, false, `未知動作：${action}`, null, config);
+  }
+  try {
+    await saveConfig(env, { ...config, reminders: cleanReminders(next) });
+  } catch (_) {
+    return respond(request, false, SAVE_FAIL, null, config);
+  }
+  await appendAudit(env, request, msg);
+  return respond(request, true, msg, { refresh }, config);
 }
 
 /* ================================================================
@@ -312,6 +444,7 @@ export async function handleAdminSave(request, env) {
     updated.autostart = form.get("autostart") === "on";
     updated.showClock = form.get("showClock") === "on";
     updated.otaEnabled = form.get("otaEnabled") === "on";
+    updated.autoVolume = form.get("autoVolume") === "on";
     const fs = str(form, "fontScale");
     updated.fontScale = isValidFontScale(fs) ? fs : "auto";
     changes.push("系統設定");
@@ -363,7 +496,7 @@ export async function handleAdminSave(request, env) {
     await saveConfig(env, updated);
   } catch (err) {
     console.error("KV 寫入失敗:", err);
-    return respond(request, false, "KV 寫入失敗，請稍後再試", null, current);
+    return respond(request, false, SAVE_FAIL, null, current);
   }
 
   const what = changes.length ? changes.join("、") : "設定";
@@ -378,8 +511,8 @@ export async function handleAdminSave(request, env) {
   return respond(
     request,
     true,
-    `${what}已儲存（版本 v${updated.version}），盒子下次輪詢就會套用`,
-    { version: updated.version, refresh: ["overview", fields === "source" || fields === "home" ? "home" : "", fields === "alerts" ? "alerts" : ""].filter(Boolean) },
+    `${what}已儲存` + (fields === "source" ? `，電視最慢 ${updated.pollIntervalMinutes} 分鐘內換過去；想立刻換就按「全部重新載入頻道」` : fields === "alerts" ? "" : "，開著的電視約 90 秒內套用"),
+    { version: updated.version, refresh: ["overview", "system"].concat({ source: ["home", "source"], home: ["home"], alerts: ["alerts"], notice: ["notice"], marquee: ["notice"], auth: ["auth", "devices"] }[fields] || []), channels: fields === "source" },
     updated
   );
 }
@@ -575,7 +708,7 @@ export async function handleAdminDevice(request, env) {
       } catch (_) {}
     }
     await appendAudit(env, request, `全部裝置開機自啟設為「${on ? "開" : "關"}」（${n} 台）`);
-    return respond(request, true, `已將 ${n} 台裝置的開機自啟設為「${on ? "開" : "關"}」`, { refresh });
+    return respond(request, true, on ? `${n} 台電視開機會自動打開偉電視` : `${n} 台電視開機不會自動打開了`, { refresh });
   }
 
   if (action === "authorize_all") {
@@ -592,7 +725,7 @@ export async function handleAdminDevice(request, env) {
       } catch (_) {}
     }
     await appendAudit(env, request, `一鍵授權所有裝置（${n} 台，${days > 0 ? days + " 天" : "永久"}）`);
-    return respond(request, true, `已授權 ${n} 台現有裝置（${days > 0 ? days + " 天" : "永久"}）`, { refresh });
+    return respond(request, true, `已開通 ${n} 台電視（${days > 0 ? days + " 天" : "永久"}）`, { refresh: refresh.concat("auth") });
   }
 
   if (action === "cmd_all") {
@@ -613,7 +746,7 @@ export async function handleAdminDevice(request, env) {
       } catch (_) {}
     }
     await appendAudit(env, request, `對全部裝置送出「${CMD_TYPES[type]}」（${n} 台）`);
-    return respond(request, true, `已對 ${n} 台裝置送出「${CMD_TYPES[type]}」，各台下次心跳（約 90 秒內）執行`, { refresh });
+    return respond(request, true, `已通知 ${n} 台電視「${CMD_TYPES[type]}」，約 90 秒內執行`, { refresh });
   }
 
   if (action === "delete_stale") {
@@ -632,10 +765,10 @@ export async function handleAdminDevice(request, env) {
       }
     }
     await appendAudit(env, request, `清除 30 天未上線裝置（${n} 台）`);
-    return respond(request, true, `已清除 ${n} 台超過 30 天未上線的裝置紀錄`, { refresh });
+    return respond(request, true, `已清掉 ${n} 台超過 30 天沒開的電視`, { refresh });
   }
 
-  if (!id || !action) return respond(request, false, "缺少裝置 id 或動作");
+  if (!id || !action) return respond(request, false, "少了電視編號或動作");
 
   if (action === "delete") {
     try {
@@ -645,7 +778,7 @@ export async function handleAdminDevice(request, env) {
       return respond(request, false, "刪除失敗，請稍後再試");
     }
     await appendAudit(env, request, `刪除裝置 ${id}`);
-    return respond(request, true, `已刪除裝置 ${id}`, { refresh });
+    return respond(request, true, "已刪除這台的紀錄", { refresh });
   }
 
   let r = null;
@@ -653,39 +786,48 @@ export async function handleAdminDevice(request, env) {
     r = await loadAdm(env, id);
   } catch (_) {}
   if (!r) {
-    return respond(request, false, `找不到裝置 ${id}（可能已被刪除）`);
+    return respond(request, false, `找不到這台電視（${id}），可能已經刪掉了`);
   }
   const adm = r.adm;
-  const who = r.who;
+  const who = r.who;                                    // 操作紀錄用：暱稱（編號）
+  const tv = adm.nick ? `「${adm.nick}」` : `${id} `;     // 畫面上的提示用：只講名字
+  const soon = (Date.parse(adm.assistUntil) || 0) > Date.now() && verNum(r.dev && r.dev.v) >= APP_CARE_VER ? "幾秒內" : "約 90 秒內";   // 舊版 App 不認得快速報到
 
   let summary = "";
+  let say = "";
   switch (action) {
     case "block":
       adm.blocked = true;
-      summary = `已封鎖 ${who}，約 90 秒內停播`;
+      summary = `封鎖 ${who}`;
+      say = `${tv}已封鎖，${soon}停播`;
       break;
     case "unblock":
       adm.blocked = false;
-      summary = `已解除封鎖 ${who}`;
+      summary = `解除封鎖 ${who}`;
+      say = `${tv}已解除封鎖，${soon}恢復`;
       break;
     case "message":
       adm.msg = value.slice(0, 200);
       adm.msgLevel = level === "warn" ? "warn" : "info";
-      summary = adm.msg ? `已對 ${who} 傳話` : `已清除 ${who} 的訊息`;
+      summary = adm.msg ? `留言給 ${who}：${adm.msg.slice(0, 40)}` : `收掉 ${who} 的留言`;
+      say = adm.msg ? `留言${soon}會出現在${tv}` : `${tv}的留言收掉了`;
       break;
     case "clearmsg":
       adm.msg = "";
       adm.msgLevel = "info";
-      summary = `已清除 ${who} 的訊息`;
+      summary = `收掉 ${who} 的留言`;
+      say = `${tv}的留言收掉了`;
       break;
     case "rename":
       adm.nick = value.trim().slice(0, 40);
-      summary = adm.nick ? `已把 ${id} 命名為「${adm.nick}」` : `已清除 ${id} 的暱稱`;
+      summary = adm.nick ? `把 ${id} 命名為「${adm.nick}」` : `清除 ${id} 的名字`;
+      say = adm.nick ? `改名為「${adm.nick}」` : "名字清掉了";
       break;
     case "autostart":
       adm.autostart = value === "on";
       adm.autostartAt = nowIso();
-      summary = `已將 ${who} 的開機自啟設為「${adm.autostart ? "開" : "關"}」`;
+      summary = `${who} 開機自動打開設為「${adm.autostart ? "開" : "關"}」`;
+      say = adm.autostart ? `${tv}開機會自動打開偉電視` : `${tv}開機不會自動打開了`;
       break;
     case "authorize": {
       let days = parseIntOr(value, 0);
@@ -693,7 +835,8 @@ export async function handleAdminDevice(request, env) {
       adm.authorized = true;
       adm.authedAt = nowIso();
       adm.expireAt = days > 0 ? new Date(Date.now() + days * 86400000).toISOString() : "";
-      summary = `已授權 ${who}（${days > 0 ? days + " 天" : "永久"}）`;
+      summary = `開通 ${who}（${days > 0 ? days + " 天" : "永久"}）`;
+      say = `${tv}已開通（${days > 0 ? days + " 天" : "永久"}）`;
       break;
     }
     case "deauthorize":
@@ -710,13 +853,16 @@ export async function handleAdminDevice(request, env) {
           }
         } catch (_) {}
       }
-      summary = `已撤銷 ${who} 的授權${adm.codeUsed ? "（原啟動碼一併作廢）" : ""}`;
+      summary = `撤銷 ${who} 的授權${adm.codeUsed ? "（原啟動碼一併作廢）" : ""}`;
+      say = `${tv}的授權已撤銷${adm.codeUsed ? "，原本的啟動碼也作廢了" : ""}`;
       break;
     case "fontscale": {
       const fs = value.trim();
       if (fs && !isValidFontScale(fs)) return respond(request, false, "字體等級不正確");
       adm.fontScale = fs; // 空字串 = 跟隨全域
-      summary = fs ? `已將 ${who} 的字體設為「${fs}」` : `${who} 的字體改為跟隨全域設定`;
+      const label = (FONT_SCALE_OPTIONS.find((o) => o[0] === fs) || ["", ""])[1];
+      summary = fs ? `${who} 的字改成「${label}」` : `${who} 的字改回跟全部一樣`;
+      say = fs ? `${tv}的字${soon}改成「${label}」` : `${tv}的字${soon}改回跟全部一樣`;
       break;
     }
     case "cmd": {
@@ -724,18 +870,40 @@ export async function handleAdminDevice(request, env) {
       if (!CMD_TYPES[type]) return respond(request, false, "未知指令");
       if (type === "tune" && !/^\d{1,4}$/.test(arg)) return respond(request, false, "請輸入頻道號碼（數字）");
       adm.cmd = { id: "c" + Date.now().toString(36), type, arg, at: nowIso() };
-      summary = `已送出「${CMD_TYPES[type]}${type === "tune" ? " " + arg : ""}」給 ${who}，下次心跳（約 90 秒內）執行`;
+      const label = str(form, "label").slice(0, 40);   // 看圖選台會帶台名，訊息與紀錄看得懂換到哪一台
+      summary = type === "tune" ? `幫 ${who} 換到 ${arg} ${label}`.trim() : `對 ${who} 送出「${CMD_TYPES[type]}」`;
+      say = type === "tune" ? `${tv}${soon}換到 ${arg} ${label}`.trim() : `${tv}${soon}「${CMD_TYPES[type]}」`;
       break;
     }
     case "clearcmd":
       adm.cmd = null;
-      summary = `已取消 ${who} 的待送指令`;
+      summary = `取消 ${who} 還沒收到的指令`;
+      say = "取消了，電視不會執行";
+      break;
+    case "care":
+      adm.care = value === "on";
+      summary = `${adm.care ? "開啟" : "關閉"} ${who} 的報平安`;
+      say = adm.care ? `${tv}開始報平安：平常開電視的時間過了 2 小時還沒開，就通知你` : `${tv}不再報平安`;
+      break;
+    case "place":
+      adm.group = value.replace(/\s+/g, " ").trim().slice(0, 20);
+      summary = adm.group ? `把 ${who} 放到「${adm.group}」` : `清除 ${who} 的地點`;
+      say = adm.group ? `${tv}放在「${adm.group}」` : `${tv}的地點清掉了`;
+      break;
+    case "note":
+      adm.note = value.replace(/\s+/g, " ").trim().slice(0, 120);
+      summary = `${adm.note ? "更新" : "清除"} ${who} 的備註`;
+      say = adm.note ? "備註記下了" : "備註清掉了";
+      break;
+    case "assist":
+      // 協助模式：這 10 分鐘內盒子每 10 秒報到一次。打開遙控時自動送出，不進操作紀錄（太吵）
+      adm.assistUntil = new Date(Date.now() + ASSIST_MS).toISOString();
+      say = `${tv}接下來 10 分鐘，指令${verNum(r.dev && r.dev.v) >= APP_CARE_VER ? "幾秒內" : "約 90 秒內"}就會到`;
       break;
     case "watch":
       adm.watch = value === "on";
-      summary = adm.watch
-        ? `已把 ${who} 設為重點監控：離線超過門檻會通知你（在「警示」分頁設定）`
-        : `已取消 ${who} 的重點監控`;
+      summary = `${adm.watch ? "設定" : "取消"} ${who} 為重點監控`;
+      say = adm.watch ? `${tv}設為重點監控，離線太久會通知你` : `${tv}不再重點監控`;
       break;
     default:
       return respond(request, false, `未知動作：${action}`);
@@ -749,10 +917,11 @@ export async function handleAdminDevice(request, env) {
       await env.CONFIG_KV.put(DEVICE_PREFIX + id, JSON.stringify(stripAdminFields(r.dev)));
     }
   } catch (err) {
-    return respond(request, false, "寫入失敗，請稍後再試");
+    return respond(request, false, SAVE_FAIL);
   }
+  if (action === "assist") return respond(request, true, say, { until: adm.assistUntil });
   await appendAudit(env, request, summary);
-  return respond(request, true, summary, { refresh });
+  return respond(request, true, say, { refresh: ["authorize", "deauthorize", "block", "unblock"].includes(action) ? refresh.concat("auth", "codes") : refresh });
 }
 
 /* ================================================================
@@ -863,7 +1032,7 @@ export async function handleAdminCodes(request, env) {
       return respond(request, false, "撤銷失敗");
     }
     await appendAudit(env, request, `撤銷啟動碼 ${code}${rec.device ? "（停用裝置 " + rec.device + "）" : ""}`);
-    return respond(request, true, `已撤銷啟動碼 ${code}${rec.device ? "（並停用綁定裝置）" : ""}`, {
+    return respond(request, true, `已撤銷啟動碼 ${code}${rec.device ? "，綁定的電視也停用了" : ""}`, {
       refresh: ["codes", "devices", "overview"],
     });
   }
@@ -883,7 +1052,7 @@ export async function handleAdminUpload(request, env) {
   if (!form) return respond(request, false, "上傳解析失敗");
   const action = str(form, "action");
   const config = await loadConfig(env);
-  const refresh = ["notice", "overview"];
+  const refresh = ["notice", "overview", "system"];
 
   if (action === "remove") {
     try {
@@ -919,7 +1088,8 @@ export async function handleAdminUpload(request, env) {
       if (!(k in obj)) continue;
       const want = typeof DEFAULT_CONFIG[k];
       let v = obj[k];
-      if (want === "boolean") v = v === true || v === "true" || v === "on";
+      if (k === "reminders") v = cleanReminders(v);
+      else if (want === "boolean") v = v === true || v === "true" || v === "on";
       else if (want === "number") { v = parseIntOr(v, DEFAULT_CONFIG[k]); }
       else v = String(v == null ? "" : v);
       // 家用代理金鑰：格式對才換（搬家沿用舊金鑰，家用代理不必重設）；不對就維持目前的
@@ -941,7 +1111,7 @@ export async function handleAdminUpload(request, env) {
       await pushConfigHistory(env, config);
       await saveConfig(env, imported);
     } catch (_) {
-      return respond(request, false, "KV 寫入失敗", null, config);
+      return respond(request, false, SAVE_FAIL, null, config);
     }
     await appendAudit(env, request, `匯入設定（v${imported.version}，${applied.length ? "變更：" + applied.join("、") : "無變更"}）`);
     return respond(request, true, `已匯入設定（v${imported.version}）${applied.length ? "，變更：" + applied.join("、") : "，內容與目前相同"}`, {
@@ -975,7 +1145,7 @@ export async function handleAdminUpload(request, env) {
     await saveConfig(env, config);
   } catch (_) {}
   await appendAudit(env, request, "上傳聯絡 QR 圖");
-  return respond(request, true, "已上傳聯絡 QR 圖，盒子下次輪詢就會看到", { refresh, version: config.version }, config);
+  return respond(request, true, "QR 圖換好了，電視很快就會看到", { refresh, version: config.version }, config);
 }
 
 /** 由檔頭判斷圖片類型；不是 PNG / JPEG / GIF / WebP 回 null */
@@ -1019,7 +1189,7 @@ export async function handleAdminSystem(request, env) {
     try {
       await saveConfig(env, config);
     } catch (_) {
-      return respond(request, false, "KV 寫入失敗");
+      return respond(request, false, SAVE_FAIL);
     }
     await appendAudit(env, request, action === "clear_notice" ? "撤下公告" : "停止跑馬燈");
     return respond(request, true, action === "clear_notice" ? "已撤下公告" : "已停止跑馬燈", {
@@ -1035,7 +1205,7 @@ export async function handleAdminSystem(request, env) {
     try {
       await saveConfig(env, config);
     } catch (_) {
-      return respond(request, false, "KV 寫入失敗");
+      return respond(request, false, SAVE_FAIL);
     }
     await appendAudit(env, request, "關閉強制刷新旗標");
     return respond(request, true, "已關閉強制刷新旗標", { refresh: ["system", "overview"], version: config.version }, config);
@@ -1052,12 +1222,13 @@ export async function handleAdminSystem(request, env) {
     // QR 圖本體沒有版本化，維持目前的；家用代理金鑰是憑證不是設定，還原舊版也不換（否則家用代理會突然登記失敗）
     restored.contactQrVer = current.contactQrVer;
     restored.homeProxyKey = current.homeProxyKey;
+    restored.reminders = current.reminders;   // 提醒平常就不進歷史，還原別的設定不該讓家人的吃藥提醒消失或復活
     const changed = diffConfigKeys(current, restored).map(configLabel);
     try {
       await pushConfigHistory(env, current);
       await saveConfig(env, restored);
     } catch (_) {
-      return respond(request, false, "KV 寫入失敗", null, current);
+      return respond(request, false, SAVE_FAIL, null, current);
     }
     await appendAudit(env, request, `還原設定 v${snap.version || "?"} → v${restored.version}（${changed.length ? changed.join("、") : "無變更"}）`);
     return respond(request, true, `已還原成 v${snap.version || "?"} 的內容（新版本 v${restored.version}）${changed.length ? "，變更：" + changed.join("、") : ""}`, {
@@ -1072,7 +1243,7 @@ export async function handleAdminSystem(request, env) {
     try {
       await saveConfig(env, updated);
     } catch (_) {
-      return respond(request, false, "KV 寫入失敗", null, current);
+      return respond(request, false, SAVE_FAIL, null, current);
     }
     await appendAudit(env, request, current.homeProxyKey ? "重新產生家用備援金鑰（舊金鑰立即失效）" : "產生家用備援金鑰");
     return respond(request, true, current.homeProxyKey ? "已重新產生家用備援金鑰：帶舊金鑰登記的家用代理要換成新金鑰（免金鑰登記的不受影響）" : "已產生家用備援金鑰", {
@@ -1128,7 +1299,7 @@ export async function handleAdminAlerts(request, env) {
     try {
       await saveMonState(env, st);
     } catch (_) {
-      return respond(request, false, "KV 寫入失敗");
+      return respond(request, false, SAVE_FAIL);
     }
     await appendAudit(env, request, "清除警示紀錄");
     return respond(request, true, "已清除警示紀錄", { refresh: ["alerts"] });
